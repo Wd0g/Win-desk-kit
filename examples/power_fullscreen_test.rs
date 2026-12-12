@@ -172,8 +172,28 @@ fn main() -> ShellResult<()> {
             m.rect.left, m.rect.top, m.rect.width(), m.rect.height(),
             None, None, Some(hinst.into()), None,
         ).unwrap();
+        // 前台锁：本进程不是用户正在操作的进程时 SetForegroundWindow 会被拒绝，窗口就不会成为前台窗口，
+        // 全屏检测（看的是前台窗口）自然什么都看不到。先模拟一次按键获得切换前台的资格，并核对结果
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::*;
+            let mk = |up: bool| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MENU, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+            };
+            SendInput(&[mk(false), mk(true)], std::mem::size_of::<INPUT>() as i32);
+        }
         let _ = SetForegroundWindow(win);
         pump(Duration::from_millis(2500));
+        let is_fg = GetForegroundWindow() == win;
+        println!("   全屏窗口是否成为前台窗口: {is_fg}");
+        if !is_fg {
+            println!("[SKIP] 全屏窗口没能成为前台窗口（前台锁），全屏检测的结果不可信，跳过这一部分");
+            let _ = DestroyWindow(win);
+            host.shutdown();
+            let fails = FAILS;
+            println!("\n{}", if fails == 0 { "ALL PASS (全屏部分已跳过)".to_string() } else { format!("{fails} FAILED") });
+            return Ok(());
+        }
         let during = quns("无边框铺满屏幕的窗口");
         if enhance {
             check("全屏窗口期间系统判定为全屏（QUNS ∈ 2..=4）", (2..=4).contains(&during), format!("state={during}"));
