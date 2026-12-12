@@ -1,4 +1,4 @@
-# 持续集成：只做"不需要真实桌面交互"的检查。
+﻿# 持续集成：只做"不需要真实桌面交互"的检查。
 #
 # 重要：这个库的大部分行为（隐藏任务栏、托盘接管、AppBar、崩溃还原……）只能在真实桌面上用 `examples/` 里的
 # 真机测试验证，GitHub 的 runner 做不了这些——所以 CI 绿灯只说明"能编译、静态检查和纯逻辑单元测试通过"，
@@ -31,7 +31,7 @@ jobs:
   check:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 工具链
         run: |
           rustup toolchain install stable --profile minimal --component clippy
@@ -77,7 +77,7 @@ jobs:
           - "taskbar,tray,menu,env_guard"
           - "taskbar,tray,menu,sys-status,desktop,apps,env_guard,serde,futures"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 工具链
         run: |
           rustup toolchain install stable --profile minimal
@@ -97,7 +97,7 @@ jobs:
   msrv:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 工具链
         run: |
           rustup toolchain install stable --profile minimal
@@ -117,7 +117,7 @@ jobs:
   demo:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 工具链
         run: |
           rustup toolchain install stable --profile minimal --component clippy
