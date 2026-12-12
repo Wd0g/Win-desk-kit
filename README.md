@@ -476,7 +476,16 @@ LICENSE-MIT / LICENSE-APACHE
 
 ## 许可
 
-`MIT OR Apache-2.0`，见 [LICENSE-MIT](LICENSE-MIT) 与 [LICENSE-APACHE](LICENSE-APACHE)。
-`LICENSE-MIT` 里的版权人写的是 “win-desk-kit contributors”（项目有意采用的署名，表示所有贡献者共同持有，不署个人名字）。
+本项目采用双许可，你可以**任选其一**使用：
 
+- [Apache License 2.0](LICENSE-APACHE)
+- [MIT 许可](LICENSE-MIT)
 
+SPDX 标识：`MIT OR Apache-2.0`。
+
+版权署名为 “win-desk-kit contributors”，表示所有贡献者共同持有，而不是某一个人。
+
+### 贡献
+
+除非你明确另行声明，你有意提交、并被收录进本项目的任何贡献（按 Apache-2.0 许可证的定义），
+都将按上述方式双许可（MIT 或 Apache-2.0，任选其一），不附加任何其他条款或条件。
