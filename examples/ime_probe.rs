@@ -22,7 +22,11 @@ impl Drop for KillOnDrop {
     }
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() {
+    common::refuse_if_fullscreen_app();
     let child = KillOnDrop(std::process::Command::new("charmap.exe").spawn().expect("charmap"));
     std::thread::sleep(Duration::from_secs(2));
     let wins = win_desk_kit::taskbar::enumerate_taskbar_windows(false).unwrap();

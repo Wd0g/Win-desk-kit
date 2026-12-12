@@ -5,7 +5,11 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use win_desk_kit::prelude::*;
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let kw = std::env::args().nth(1).unwrap_or_else(|| "蓝牙".into());
     let item_kw = std::env::args().nth(2).unwrap_or_else(|| "打开设置".into());
     let config = ShellConfig::builder().mode(ShellMode::Replace).intercept_native_menu(true).watchdog(true).build();

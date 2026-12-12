@@ -14,7 +14,11 @@ fn check(name: &str, ok: bool, detail: impl std::fmt::Display) {
     }
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() {
+    common::refuse_if_fullscreen_app();
     let t0 = Instant::now();
     let apps = match list_apps() {
         Ok(a) => a,

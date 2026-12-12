@@ -71,7 +71,11 @@ fn count_winkey_events(rx: &std::sync::mpsc::Receiver<ShellEvent>) -> usize {
     n
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     println!("== A. 基线：未启用钩子，单按 LWin ==");
     std::thread::sleep(Duration::from_millis(800));
     chord(&[VK_LWIN]);

@@ -74,6 +74,30 @@ pub fn any_native_taskbar_visible() -> bool {
     found
 }
 
+/// 原生（非本进程）任务栏窗口的屏幕矩形，主屏与副屏都包含。
+///
+/// 窗口被隐藏后矩形依然有效，所以 Replace 模式隐藏它之后仍能据此知道它原来贴在哪条边、有多厚。
+/// 自动隐藏的任务栏平时滑出屏幕，矩形不再贴边，调用方（[`crate::monitor::native_strip_of`]）会把它判为"没有"。
+pub fn native_taskbar_rects() -> Vec<ScreenRect> {
+    unsafe extern "system" fn proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let list = unsafe { &mut *(lparam.0 as *mut Vec<ScreenRect>) };
+        let class_name = get_window_class(hwnd);
+        if class_name == "Shell_TrayWnd" || class_name == "Shell_SecondaryTrayWnd" {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid != std::process::id() {
+                list.push(get_window_rect(hwnd));
+            }
+        }
+        BOOL(1)
+    }
+    let mut list: Vec<ScreenRect> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(proc), LPARAM(&mut list as *mut _ as isize));
+    }
+    list
+}
+
 unsafe extern "system" fn toggle_tray_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let hide = lparam.0 != 0;
     let cmd = if hide { SW_HIDE } else { SW_SHOW };

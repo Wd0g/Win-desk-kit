@@ -63,7 +63,11 @@ fn distinct_colors(x0: i32, y0: i32, w: i32, h: i32) -> usize {
     set.len()
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() {
+    common::refuse_if_fullscreen_app();
     unsafe {
         let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,

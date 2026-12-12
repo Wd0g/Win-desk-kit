@@ -82,7 +82,11 @@ fn flash(hwnd: HWND, flags: FLASHWINFO_FLAGS, count: u32) {
     }
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let config = ShellConfig::builder().mode(ShellMode::Enhance).build();
     let (host, rx) = ShellHost::start(config)?;
     std::thread::sleep(Duration::from_millis(500));

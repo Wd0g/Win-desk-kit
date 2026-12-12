@@ -4,7 +4,11 @@
 use std::time::{Duration, Instant};
 use win_desk_kit::prelude::*;
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(15);
     let config = ShellConfig::builder().mode(ShellMode::Enhance).watchdog(true).build();
     let (host, rx) = ShellHost::start(config)?;

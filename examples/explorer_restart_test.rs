@@ -29,7 +29,11 @@ fn native_trays() -> Vec<(HWND, bool)> {
     v
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let config = ShellConfig::builder()
         .mode(ShellMode::Replace)
         .intercept_native_menu(false)

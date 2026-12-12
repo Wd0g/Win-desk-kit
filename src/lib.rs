@@ -29,6 +29,7 @@ pub mod error;
 pub mod events;
 pub mod guard;
 pub mod host;
+pub mod stream;
 pub mod win32_utils;
 
 #[cfg(feature = "taskbar")]
@@ -66,6 +67,7 @@ pub mod prelude {
     };
     pub use crate::guard::ShellGuard;
     pub use crate::host::ShellHost;
+pub use crate::stream::EventStream;
 }
 
 #[cfg(test)]
@@ -284,6 +286,35 @@ mod tests {
         // DELETE 成功一次，再次 DELETE 失败
         assert!(registry.parse_tray_packet(&packet(NIM_DELETE.0, nid)).is_some());
         assert!(registry.parse_tray_packet(&packet(NIM_DELETE.0, nid)).is_none());
+    }
+
+    /// 工作区改动记录写入状态文件后必须能被另一个进程（看门狗）原样读回
+    #[cfg(feature = "taskbar")]
+    #[test]
+    fn test_work_area_record_file_roundtrip() {
+        use crate::config::{AppBarEdge, ScreenRect};
+        use crate::guard::{format_work_area_records, parse_work_area_records, WorkAreaRecord};
+        use crate::monitor::EdgeEdit;
+        let recs = vec![
+            WorkAreaRecord {
+                monitor: ScreenRect::new(0, 0, 3840, 2160),
+                edits: vec![
+                    EdgeEdit { edge: AppBarEdge::Top, old: 0, new: 72 },
+                    EdgeEdit { edge: AppBarEdge::Bottom, old: 72, new: 0 },
+                ],
+            },
+            // 负坐标的副屏
+            WorkAreaRecord {
+                monitor: ScreenRect::new(-2560, -200, 0, 1240),
+                edits: vec![EdgeEdit { edge: AppBarEdge::Right, old: 0, new: 40 }],
+            },
+        ];
+        let text = format_work_area_records(&recs);
+        assert_eq!(parse_work_area_records(&text), recs);
+        // 损坏的行、没有任何改动的行、未知的边编号、残缺的三元组：都被跳过，不会 panic，也不会产生错误的记录
+        let dirty = format!("garbage\n{text}1 2 3\n0 0 10 10\n0 0 10 10 9 0 5\n0 0 10 10 1 2\n");
+        assert_eq!(parse_work_area_records(&dirty), recs);
+        assert!(parse_work_area_records("").is_empty());
     }
 
     /// 审计 #6：超大图标必须被拒绝，而不是按对方声明的尺寸分配内存

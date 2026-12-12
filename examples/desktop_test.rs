@@ -53,7 +53,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() {
+    common::refuse_if_fullscreen_app();
     let _guard = ShellGuard::new(true); // 任何异常都会恢复桌面图标
     if std::env::args().any(|a| a == "dpi") {
         unsafe {

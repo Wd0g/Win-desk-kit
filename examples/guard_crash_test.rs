@@ -1,4 +1,4 @@
-//! Guard 进程内保护路径实测：panic / 硬件异常 / Ctrl+Break / abort。
+﻿//! Guard 进程内保护路径实测：panic / 硬件异常 / Ctrl+Break / abort。
 //!
 //! 用法：`guard_crash_test <panic|av|ctrlbreak|abort> [--watchdog]`
 //! 默认**不启动看门狗**，以单独检验进程内的恢复路径；加 `--watchdog` 可检验兜底。
@@ -8,7 +8,11 @@ use std::time::Duration;
 use win_desk_kit::prelude::*;
 use windows::Win32::System::Console::{AllocConsole, GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let mode = std::env::args().nth(1).unwrap_or_else(|| "panic".into());
     let watchdog = std::env::args().any(|a| a == "--watchdog");
     if mode == "ctrlbreak" {

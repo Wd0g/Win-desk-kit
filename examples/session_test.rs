@@ -42,7 +42,11 @@ fn native_visible() -> bool {
     native_trays().iter().any(|h| unsafe { IsWindowVisible(*h).as_bool() })
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let config = ShellConfig::builder()
         .mode(ShellMode::Replace)
         .intercept_native_menu(false)

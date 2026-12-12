@@ -1,4 +1,4 @@
-﻿//! 无头外壳核心宿主 (`ShellHost`) 与后台 Win32 消息泵线程
+//! 无头外壳核心宿主 (`ShellHost`) 与后台 Win32 消息泵线程
 //!
 //! 将隐藏任务栏、AppBar 注册、`WM_COPYDATA` 托盘拦截、`SetWinEventHook` 窗口与 `#32768` 菜单捕获、
 //! `WH_KEYBOARD_LL` Win 键钩子及会话自愈统一托管在专用 Win32 GUI 线程中，
@@ -43,7 +43,9 @@ use crate::events::MenuEvent;
 #[cfg(feature = "taskbar")]
 use crate::events::{MonitorInfo, TaskbarEvent, WindowSnapshot};
 #[cfg(feature = "taskbar")]
-use crate::monitor::{diff_monitor_ids, enumerate_monitors, foreground_fullscreen_monitor};
+use crate::monitor::{
+    diff_monitor_ids, enumerate_monitors, foreground_fullscreen_monitor, plan_replace_work_area,
+};
 #[cfg(feature = "tray")]
 use crate::events::{TrayClickAction, TrayEvent, TrayIconSnapshot, TrayItemKey};
 use crate::events::{EnvGuardEvent, ShellEvent, WarningCode};
@@ -180,6 +182,15 @@ struct AppBarState {
     vacated: HashMap<usize, ScreenRect>,
     /// 当前显示器配置下注册失败过的显示器：不再反复建窗口重试、重复上报（显示器配置变化时清空）
     failed: std::collections::HashSet<usize>,
+    /// Replace 模式下由本库用 `SPI_SETWORKAREA` 改过工作区的显示器（monitor id -> 我们改了哪几条边）
+    work_area: HashMap<usize, crate::guard::WorkAreaRecord>,
+    /// 设置这些记录时，原生任务栏是否还"贴边"（有一条贴着屏幕边缘的任务栏窗口）。
+    ///
+    /// 用户切换"自动隐藏任务栏"时 explorer 会重写工作区，而它写入的值可能恰好等于我们设置的值，
+    /// 光比较矩形分不清是谁改的，所以这个状态一变，旧记录就必须作废。
+    /// 不能用注册表（实测 `ABM_SETSTATE` 切换后 `StuckRects3` 并不更新）或 `ABM_GETSTATE`
+    /// （Replace 下它会发给我们自己的窗口），只有窗口矩形是可观测的：自动隐藏时任务栏滑出屏幕，不再贴边。
+    work_area_native_docked: Option<bool>,
 }
 
 /// 菜单拦截的会话状态
@@ -231,6 +242,13 @@ pub struct ShellHost {
 }
 
 impl ShellHost {
+    /// 与 [`start`](Self::start) 相同，但返回异步事件流 [`EventStream`](crate::stream::EventStream)，可以直接在 `async` 代码里 `next().await`，
+    /// 不会阻塞执行器线程，也不依赖任何特定运行时。
+    pub fn start_async(config: ShellConfig) -> ShellResult<(Self, crate::stream::EventStream)> {
+        let (host, rx) = Self::start(config)?;
+        Ok((host, crate::stream::EventStream::new(rx)))
+    }
+
     /// 启动无头桌面外壳引擎，返回 `(ShellHost, Receiver<ShellEvent>)`
     pub fn start(config: ShellConfig) -> ShellResult<(Self, Receiver<ShellEvent>)> {
         if HOST_ACTIVE
@@ -628,6 +646,8 @@ fn run_message_pump_thread(
                 monitors: Vec::new(),
                 vacated: HashMap::new(),
                 failed: std::collections::HashSet::new(),
+                work_area: HashMap::new(),
+                work_area_native_docked: None,
             }),
             host_hwnd: hwnd_to_usize(hwnd),
             #[cfg(feature = "taskbar")]
@@ -779,6 +799,9 @@ fn run_message_pump_thread(
         if !hook_object.0.is_null() {
             let _ = UnhookWinEvent(hook_object);
         }
+
+        #[cfg(feature = "taskbar")]
+        release_work_areas(&shared_ctx);
 
         #[cfg(feature = "taskbar")]
         if shellhook_msg != 0 {
@@ -995,6 +1018,12 @@ unsafe extern "system" fn host_wnd_proc(
                     && crate::taskbar::any_native_taskbar_visible()
                 {
                     let _ = set_native_taskbar_hidden(true);
+                }
+                // Replace 模式：explorer 可能在任意时刻重写工作区（例如用户切换了"自动隐藏任务栏"），
+                // 每秒核对一次，需要时重新规划（没有变化时不会产生任何事件或系统调用）
+                #[cfg(feature = "taskbar")]
+                if ctx.config.mode == ShellMode::Replace && ctx.config.enable_appbar {
+                    sync_appbars(&ctx);
                 }
                 // 被强杀的进程不一定会触发 EVENT_OBJECT_DESTROY，定时清理已失效窗口
                 #[cfg(feature = "taskbar")]
@@ -1289,26 +1318,100 @@ fn sync_appbars(ctx: &PumpSharedContext) {
     let (edge, thickness) = (st.edge, st.thickness_dip);
 
     // Replace 模式：宿主窗口自己就是 "Shell_TrayWnd"，`SHAppBarMessage` 会把消息发给我们自己而不是资源管理器，
-    // 因此无法（也不应）注册 AppBar。原生任务栏只是被隐藏，资源管理器仍保留着它的工作区预留，
-    // 所以直接把“预留区与显示器边缘之间的条带”报告给 UI 层，让自绘任务栏占用原生任务栏腾出的位置。
+    // 因此无法（也不应）注册 AppBar。原生任务栏只是被隐藏，资源管理器通常仍保留着它的工作区预留，
+    // 此时直接把“预留区与显示器边缘之间的条带”报告给 UI 层，让自绘任务栏占用原生任务栏腾出的位置。
+    //
+    // 但有两种情况系统里**没有**可借用的预留：原生任务栏设为自动隐藏，或自绘条停靠的边与原生任务栏不同。
+    // 这时由本库自己用 `SPI_SETWORKAREA` 预留（并释放原生任务栏留下的死区）。我们只记录**自己改了哪几条边**，
+    // 以便 shutdown / panic / 看门狗只撤销这几条边，不碰别的程序对其他边的改动。规划逻辑见 [`plan_replace_work_area`]。
     if ctx.config.mode == ShellMode::Replace {
+        let natives = crate::taskbar::native_taskbar_rects();
         let targets: Vec<&MonitorInfo> = if ctx.config.appbar_all_monitors {
             mons.iter().collect()
         } else {
             mons.iter().filter(|m| m.is_primary).collect()
         };
+        let mut records_changed = false;
+        // 用户切换了"自动隐藏"：explorer 重写了工作区，旧记录作废（见字段说明）
+        let docked_now = mons
+            .iter()
+            .any(|m| natives.iter().any(|r| crate::monitor::native_strip_of(m.rect, *r).is_some()));
+        if !st.work_area.is_empty() && st.work_area_native_docked != Some(docked_now) {
+            st.work_area.clear();
+            st.work_area_native_docked = None;
+            records_changed = true;
+        }
         for m in targets {
-            let rect = vacated_strip(m, edge, thickness);
-            if st.vacated.get(&m.id) != Some(&rect) {
-                st.vacated.insert(m.id, rect);
+            // "基准"工作区 = 当前值去掉我们自己做的改动（只撤销我们改过且仍是我们设置值的那几条边）。
+            // 这样别人（explorer、别的 AppBar）改过的边、以及他们改过的其他边，都会保留在基准里。
+            let current = m.work_area;
+            let rec_edits = st.work_area.get(&m.id).map(|r| r.edits.clone());
+            let base = match &rec_edits {
+                Some(edits) => crate::monitor::undo_edits(m.rect, current, edits),
+                None => current,
+            };
+            let native = natives.iter().find_map(|r| crate::monitor::native_strip_of(m.rect, *r));
+            let thickness_px = crate::monitor::dip_to_px(thickness, m.dpi);
+            let plan = plan_replace_work_area(m.rect, base, edge, thickness_px, native);
+            let want = plan.new_work_area.unwrap_or(base);
+
+            // 当前值与想要的值不同才动手；设置后读回系统实际生效的值（可能被系统微调）
+            let mut final_wa = current;
+            if want != current {
+                match crate::monitor::set_work_area(want) {
+                    Ok(()) => {
+                        final_wa = enumerate_monitors()
+                            .ok()
+                            .and_then(|v| v.into_iter().find(|x| x.id == m.id))
+                            .map(|x| x.work_area)
+                            .unwrap_or(want);
+                    }
+                    Err(e) => {
+                        let _ = ctx.event_tx.send(ShellEvent::Warning {
+                            code: WarningCode::WorkAreaNotApplied,
+                            message: format!("无法为自绘任务栏预留工作区：{e}。最大化窗口可能盖住自绘任务栏"),
+                        });
+                    }
+                }
+            }
+            // 记录"基准 -> 现在"之间我们做了哪几条边的改动；没有改动就不留记录
+            let edits = crate::monitor::diff_edits(m.rect, base, final_wa);
+            let new_rec = if edits.is_empty() {
+                None
+            } else {
+                Some(crate::guard::WorkAreaRecord { monitor: m.rect, edits })
+            };
+            if st.work_area.get(&m.id) != new_rec.as_ref() {
+                match new_rec {
+                    Some(r) => {
+                        st.work_area.insert(m.id, r);
+                    }
+                    None => {
+                        st.work_area.remove(&m.id);
+                    }
+                }
+                records_changed = true;
+            }
+
+            if st.vacated.get(&m.id) != Some(&plan.strip) {
+                st.vacated.insert(m.id, plan.strip);
                 let _ = ctx
                     .event_tx
                     .send(ShellEvent::Taskbar(TaskbarEvent::WorkAreaChanged {
                         monitor_id: m.id,
                         edge,
-                        allocated_rect: rect,
+                        allocated_rect: plan.strip,
                     }));
             }
+        }
+        if records_changed {
+            if st.work_area.is_empty() {
+                st.work_area_native_docked = None;
+            } else if st.work_area_native_docked.is_none() {
+                st.work_area_native_docked = Some(docked_now);
+            }
+            let recs: Vec<crate::guard::WorkAreaRecord> = st.work_area.values().cloned().collect();
+            crate::guard::record_work_area_overrides(&recs);
         }
         return;
     }
@@ -1603,16 +1706,36 @@ fn resync_after_resume(ctx: &PumpSharedContext, hwnd: HWND) {
 
 #[cfg(not(feature = "taskbar"))]
 fn resync_after_resume(_ctx: &PumpSharedContext, _hwnd: HWND) {}
-/// Replace 模式下，原生任务栏腾出的条带：显示器矩形与工作区在 `edge` 一侧的差值。
-/// 没有任何预留（差值为 0）时退化为按 DIP 厚度计算的条带（此时不会真正预留空间）。
+
+/// 退出时撤销本库对工作区做的改动（只撤销我们改过的边，且那条边仍是我们设置的值），并清除记录与状态文件
 #[cfg(feature = "taskbar")]
-fn vacated_strip(m: &MonitorInfo, edge: AppBarEdge, thickness_dip: u32) -> ScreenRect {
-    let gap = match edge {
-        AppBarEdge::Bottom => m.rect.bottom - m.work_area.bottom,
-        AppBarEdge::Top => m.work_area.top - m.rect.top,
-        AppBarEdge::Left => m.work_area.left - m.rect.left,
-        AppBarEdge::Right => m.rect.right - m.work_area.right,
+fn release_work_areas(ctx: &PumpSharedContext) {
+    let Ok(mut st) = ctx.appbar.lock() else {
+        return;
     };
-    let px = if gap > 0 { gap } else { crate::monitor::dip_to_px(thickness_dip, m.dpi) };
-    crate::monitor::compute_appbar_rect(m.rect, edge, px)
+    if st.work_area.is_empty() {
+        return;
+    }
+    // 运行期间"原生任务栏是否贴边"变过（用户切换了自动隐藏）：explorer 已经按新状态重写了工作区，
+    // 记录里的改动是旧状态下的，不能撤销
+    let docked_now = enumerate_monitors().map(|mons| {
+        let natives = crate::taskbar::native_taskbar_rects();
+        mons.iter()
+            .any(|m| natives.iter().any(|r| crate::monitor::native_strip_of(m.rect, *r).is_some()))
+    });
+    if docked_now.ok() == st.work_area_native_docked {
+        if let Ok(mons) = enumerate_monitors() {
+            for rec in st.work_area.values() {
+                if let Some(m) = mons.iter().find(|m| m.rect == rec.monitor) {
+                    let target = crate::monitor::undo_edits(m.rect, m.work_area, &rec.edits);
+                    if target != m.work_area {
+                        let _ = crate::monitor::set_work_area(target);
+                    }
+                }
+            }
+        }
+    }
+    st.work_area.clear();
+    drop(st);
+    crate::guard::record_work_area_overrides(&[]);
 }

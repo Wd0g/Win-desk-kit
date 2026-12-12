@@ -42,7 +42,8 @@
 | 应用目录 | `apps` | 开始菜单所需的数据：枚举已安装应用（Win32 与 UWP，146 个实测）、取图标（RGBA8）、启动、搜索（前缀/单词/缩写/子串，不支持拼音） | ✅ |
 | 环境适配 | `env_guard` | UIPI 放行；Win 键拦截（单按触发、组合键放行）；全屏检测（几何判断）；锁屏/解锁与 explorer 重启自愈 | ✅ |
 
-`default = ["taskbar", "tray", "menu", "env_guard"]`，`full` 额外启用 `sys-status`、`desktop`、`apps`、`serde`。
+`default = ["taskbar", "tray", "menu", "env_guard"]`，`full` 额外启用 `sys-status`、`desktop`、`apps`、`serde`、`futures`。
+`serde` 让事件与配置可序列化；`futures` 让 [`EventStream`](#异步) 实现 `futures_core::Stream`。
 
 另外还有：窗口任务栏按钮**闪烁**事件（ShellHook）、托盘的气泡/悬浮提示/键盘激活回调、**睡眠唤醒自愈**、`SHQueryUserNotificationState` 全屏识别（见各模块说明）。
 
@@ -116,7 +117,7 @@ fn main() -> ShellResult<()> {
 | 原生任务栏 | 保留 | 隐藏（每秒检查，重新出现就再隐藏） |
 | `Shell_TrayWnd` | 不碰 | 宿主窗口使用同名窗口类，**接管托盘注册** |
 | 托盘图标 | **收不到**（系统不会注册给我们） | 启动时广播 `TaskbarCreated`，已运行的程序重新注册给我们 |
-| 工作区预留 | 注册真实 AppBar（管理员） | **不调用** `SHAppBarMessage`（它会发给我们自己的窗口）；改为把"原生任务栏腾出的条带"作为 `WorkAreaChanged` 报告，你的窗口占用那块位置 |
+| 工作区预留 | 注册真实 AppBar（管理员） | **不调用** `SHAppBarMessage`（它会发给我们自己的窗口）。原生任务栏在同一边时借用它留下的预留，把条带作为 `WorkAreaChanged` 报告；**原生任务栏自动隐藏、或自绘条停靠的边与原生任务栏不同**时，库自己用 `SPI_SETWORKAREA` 预留，并释放原生任务栏留下的死区（见[工作区](#replace-模式的工作区)）。不需要管理员权限 |
 | 适合 | 给原生任务栏加小组件、读状态 | 完整替换 |
 
 **事件模型**：所有事件都是 `Send + Sync + Clone` 的纯数据（无裸指针，句柄以 `usize` 表示），可经 `serde` feature 序列化后走 IPC。
@@ -145,6 +146,7 @@ fn main() -> ShellResult<()> {
 
 | 方法 | Feature | 说明 |
 | :--- | :--- | :--- |
+| `ShellHost::start_async(config) -> (host, EventStream)` | — | 同 `start`，但返回[异步事件流](#异步)，可直接 `next().await` |
 | `ShellHost::start(config) -> (host, Receiver<ShellEvent>)` | — | 启动；`Replace` 下会先启动看门狗再隐藏任务栏。**进程内同一时刻只能有一个宿主**，第二次调用返回 `InvalidConfig` |
 | `shutdown()` / `Drop` | — | 停止消息泵并**立即恢复**原生外壳；只需 `&self`（可经 `Arc` 调用），可重复调用，之后可再 `start` |
 | `list_windows()`、`activate_window` / `minimize_window` / `maximize_window` / `close_window(hwnd)` | `taskbar` | 窗口快照（含 RGBA8 图标）与操作；对失效句柄返回 `Err` 而不是崩溃 |
@@ -236,6 +238,53 @@ Win11 24H2 起 `DefView` 与背景 `WorkerW` 都是 `Progman` 的子窗口，经
 本库在管理员下 `SetParent` 到 `Progman` 并把 Z 序放在 `DefView` 之下；被拒绝时自动降级为置底的工具窗口（Win+D 后需 `resend_to_bottom`）。
 参考：[Lively 相关微软说明（经 StackOverflow 转述）](https://stackoverflow.com/questions/79818519/display-directly-on-screen-work-on-windows-10-not-on-windows-11)。
 
+### Replace 模式的工作区
+
+Replace 下我们不能用 `SHAppBarMessage`，所以屏幕工作区（最大化窗口能用的范围）怎么留给自绘条是个独立问题：
+
+| 情形 | 做法 |
+| :-- | :-- |
+| 原生任务栏在同一边、没有自动隐藏 | 借用 explorer 仍保留着的预留，**不改工作区**，也不写状态文件 |
+| 原生任务栏**自动隐藏**（没有预留） | 库自己用 `SPI_SETWORKAREA` 预留 `appbar_thickness` |
+| 自绘条停靠的边与原生任务栏**不同** | 预留自绘条这一边，**释放**原生任务栏被隐藏后留下的死区（仅当那条边的预留厚度与原生任务栏吻合时；否则认为是别的程序的，不动） |
+
+实测中三个容易做错的点（都有对应的断言，见 `examples/work_area_test.rs`）：
+
+1. **不能带 `SPIF_SENDCHANGE`。** 广播的 `WM_SETTINGCHANGE` 会让 explorer 的任务栏窗口重新计算工作区，在自动隐藏（没有预留）时
+   它会在不到 1 秒内撤销我们的预留，库每秒再重设一次，工作区在两个值之间"拉锯"，最大化窗口会跳。库改为自己设置，
+   再单独通知除 explorer 任务栏以外的窗口。
+2. **已经最大化的窗口不会自己调整。** 不广播时它们仍按旧工作区摆放（盖住自绘条），退出时也不会长回去。试过的办法里
+   `SWP_FRAMECHANGED` 只能让窗口缩小、不能放大，`SC_MAXIMIZE` 对已最大化的窗口是空操作，还原再最大化会闪；
+   库最终按"旧工作区 → 新工作区"的边框偏移显式设置新矩形（缩小、放大都有效，保持最大化状态，不闪）。
+3. **只记录并撤销我们自己改的那几条边**（边、改前、改后），不保存整块矩形。别的 AppBar 程序在我们运行期间占用了其他边，
+   退出时不会被覆盖，也不会被漏掉。
+
+崩溃保护：改动写入 `%TEMP%\win-desk-kit\workarea-<pid>.txt`。进程内的 panic / 控制台 / 异常处理器、独立看门狗、
+`win-desk-watchdog.exe --restore` 都据此撤销。**只有 `abort` 且没有看门狗时预留会残留**（和原生任务栏被隐藏一样），
+下次运行 `--restore` 即可清理。
+
+局限：
+- 用户**在运行期间切换"自动隐藏任务栏"**：库用"原生任务栏窗口是否贴边"判断并作废旧记录。`ABM_SETSTATE` 切换后注册表不更新、
+  Replace 下 `ABM_GETSTATE` 又会发给我们自己，所以只能用窗口矩形这个间接信号。**这条路径没有在真机上测过**
+  （Replace 运行时无法从外部触发切换），只有"外部改写工作区后库会重新预留"的模拟测试。
+- 多显示器：逻辑按显示器独立，有合成布局的单元测试；**没有第二块屏做真机验证**。`SPI_SETWORKAREA` 靠矩形判断是哪块显示器。
+
+### 异步
+
+`EventStream`（`ShellHost::start_async` 或 `EventStream::new(rx)`）把事件通道桥接成 `async` 接口，**不依赖任何运行时**
+（`std` 实现：一个后台线程 + 共享队列 + `Waker`）：
+
+```rust
+let (host, mut events) = ShellHost::start_async(config)?;
+while let Some(ev) = events.next().await { /* ... */ }
+```
+
+- 取消安全：`next()` 的 `Future` 被丢弃（`select!`、`timeout` 落选）不丢事件。
+- 宿主 `shutdown` 后取空队列即返回 `None`；`EventStream` 丢弃后桥接线程在 ≤100ms 内退出。
+- 队列**无界**，与 `mpsc::channel` 一致，长期不消费会一直占内存。
+- 启用 `futures` feature 后实现 `futures_core::Stream`，可配合 `StreamExt`。
+- 已在真实 tokio 单线程运行时里验证（`examples/async_test.rs`）；没有在 async-std、smol 上试过，但实现里只用了 `std::task`。
+
 ### 任务栏按钮闪烁
 
 `WindowFlashing{hwnd, flashing}` 来自 ShellHook（`RegisterShellHookWindow`）。**实测**闪烁期间系统交替发 `HSHELL_FLASH`（亮）和 `HSHELL_REDRAW`（灭），
@@ -285,7 +334,7 @@ Win11 24H2 起 `DefView` 与背景 `WorkerW` 都是 `Progman` 的子窗口，经
 - 窗口过滤、图标提取对 UWP/打包应用只做了有限验证。
 - 输入法状态的读取是跨进程的（`WM_IME_CONTROL`），不同窗口读到不同的值；但**没有做成受控变化验证**：输入法会把程序设置的开关改回去，对字符映射表注入 Shift 也没能切换中英模式。没有读取输入语言/键盘布局（TSF）。
 - 网络状态没有 Wi-Fi 信号强度；系统状态变化推送是采样，不是系统回调。
-- 睡眠/唤醒、独占全屏游戏、桌面右键菜单、任务栏按钮进度/叠加图标（`ITaskbarList3`）、Toast 通知、虚拟桌面切换、托盘溢出区、AppBar 自动隐藏等**没有实现**，完整清单见 [docs/GAPS.md](docs/GAPS.md)。
+- 睡眠/唤醒、独占全屏游戏、桌面右键菜单、任务栏按钮进度/叠加图标（`ITaskbarList3`）、Toast 通知、虚拟桌面切换、托盘溢出区等**没有实现或没有真机验证**，完整清单见 [docs/GAPS.md](docs/GAPS.md)。
 - 菜单面板里的子菜单在演示中被平铺显示，未测试子菜单项点击。
 
 ## 示例与演示
@@ -298,6 +347,8 @@ Win11 24H2 起 `DefView` 与背景 `WorkerW` 都是 `Progman` 的子窗口，经
 | `headless_inspector` | 实时打印窗口、系统状态与事件；`--replace` / `--appbar` / `--intercept-menu` / `--watchdog` / `--secs N`；`--restore` 急救 | — |
 | `api_test` | 窗口操作、音量、AppBar 四边与动态更新，逐项 PASS/FAIL | 管理员 |
 | `appbar_test` | AppBar 工作区、模拟显示器变化、全屏检测 | 管理员 |
+| `work_area_test` | Replace 模式工作区：自动隐藏、不同边、他人占用、崩溃还原（**会临时切换任务栏自动隐藏设置**，结束时还原并校验） | — |
+| `async_test` | 真实 tokio 运行时里消费真实宿主的异步事件流（会临时改音量并还原） | — |
 | `display_change_test` | **真实切换分辨率**并核对 AppBar 重算（会闪屏） | 管理员 |
 | `desktop_test` | WorkerW、桌面图标显隐、`SetParent` | 管理员（降级路径无需） |
 | `thumb_test` | DWM 缩略图 | — |
@@ -329,7 +380,7 @@ Win11 24H2 起 `DefView` 与背景 `WorkerW` 都是 `Progman` 的子窗口，经
 ## 测试
 
 ```powershell
-cargo test --all-features                       # 22 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何、serde 往返、单例、变化检测、应用搜索、QUNS 分类……）
+cargo test --all-features                       # 34 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何与工作区规划、serde 往返、单例、变化检测、应用搜索、异步事件流……）
 cargo clippy --all-features --all-targets       # 0 警告
 cargo doc --all-features --no-deps              # 公开 API 已全部有文档（#![warn(missing_docs)]），各特性组合 0 警告
 ```

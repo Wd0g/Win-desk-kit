@@ -225,7 +225,11 @@ fn run(version: &str, host: &ShellHost, rx: &Receiver<ShellEvent>) {
     let _ = app.child.wait();
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let config = ShellConfig::builder().mode(ShellMode::Replace).intercept_native_menu(false).watchdog(true).build();
     let (host, rx) = ShellHost::start(config)?;
     std::thread::sleep(Duration::from_millis(3000));

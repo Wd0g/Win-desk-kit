@@ -23,6 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, FindWindowExW, GetWindowThreadProcessId, ShowWindowAsync, SW_SHOW,
 };
 
+#[cfg(feature = "taskbar")]
+use crate::config::ScreenRect;
 use crate::error::{ShellError, ShellResult};
 use crate::win32_utils::{find_top_window, get_window_class, to_wide_null, usize_to_hwnd};
 
@@ -38,11 +40,196 @@ static HIDDEN_DESKTOP_ICONS_HWND: AtomicUsize = AtomicUsize::new(0);
 /// 安装我们的未处理异常过滤器之前已存在的过滤器（函数指针，0 表示无），用于链式调用
 static PREV_EXCEPTION_FILTER: AtomicUsize = AtomicUsize::new(0);
 
-/// 本库当前是否隐藏/占用了任何原生外壳资源（任务栏、AppBar、桌面图标）
+/// 本库当前是否隐藏/占用了任何原生外壳资源（任务栏、AppBar、桌面图标、工作区）
 fn kit_has_state() -> bool {
     TASKBAR_HIDDEN_BY_KIT.load(Ordering::SeqCst)
         || HIDDEN_DESKTOP_ICONS_HWND.load(Ordering::SeqCst) != 0
         || ACTIVE_APPBARS.iter().any(|s| s.load(Ordering::SeqCst) != 0)
+        || has_work_area_records()
+}
+
+// ───────────────────────── 工作区改动记录与还原 ─────────────────────────
+//
+// Replace 模式下原生任务栏自动隐藏（或停靠边与自绘条不同）时，库会用 `SPI_SETWORKAREA` 自己预留/释放工作区。
+// 这种改动在进程崩溃后**不会自己恢复**，所以：
+// 1. 内存里保留一份记录，进程内的 panic/异常/控制台处理器据此还原；
+// 2. 同时写入状态文件（`%TEMP%\win-desk-kit\workarea-<pid>.txt`），独立的看门狗进程与 `--restore` 据此还原。
+//
+// 只撤销我们改过的那几条边，且那条边仍是我们设置的值时才撤销——如果之后别的程序（explorer、别的 AppBar）
+// 又改过那条边，或改过别的边，都不去覆盖它们。
+
+/// 一块显示器上由本库改过的工作区：只记录**我们改了哪几条边**（改前/改后），不记录整块矩形。
+///
+/// 这样还原时只撤销我们那几条边，别的程序在我们运行期间对其他边做的改动不会被覆盖或遗漏。
+#[cfg(feature = "taskbar")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkAreaRecord {
+    /// 显示器矩形（用来在还原时找到这块显示器）
+    pub monitor: ScreenRect,
+    /// 我们做的改动
+    pub edits: Vec<crate::monitor::EdgeEdit>,
+}
+#[cfg(feature = "taskbar")]
+static WORK_AREA_RECORDS: Mutex<Vec<WorkAreaRecord>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "taskbar")]
+fn has_work_area_records() -> bool {
+    // 拿不到锁（别的线程正在更新）时保守地认为有记录
+    WORK_AREA_RECORDS.try_lock().map(|g| !g.is_empty()).unwrap_or(true)
+}
+#[cfg(not(feature = "taskbar"))]
+fn has_work_area_records() -> bool {
+    false
+}
+
+/// 状态文件所在目录
+#[cfg(feature = "taskbar")]
+fn state_dir() -> PathBuf {
+    std::env::temp_dir().join("win-desk-kit")
+}
+
+#[cfg(feature = "taskbar")]
+fn state_file(pid: u32) -> PathBuf {
+    state_dir().join(format!("workarea-{pid}.txt"))
+}
+
+#[cfg(feature = "taskbar")]
+fn edge_code(e: crate::config::AppBarEdge) -> i32 {
+    use crate::config::AppBarEdge::*;
+    match e {
+        Top => 0,
+        Bottom => 1,
+        Left => 2,
+        Right => 3,
+    }
+}
+
+#[cfg(feature = "taskbar")]
+fn edge_from_code(c: i32) -> Option<crate::config::AppBarEdge> {
+    use crate::config::AppBarEdge::*;
+    Some(match c {
+        0 => Top,
+        1 => Bottom,
+        2 => Left,
+        3 => Right,
+        _ => return None,
+    })
+}
+
+/// 把记录序列化为文本：每行 `left top right bottom`（显示器），后面跟若干组 `边 改前 改后`
+/// （边：0 上、1 下、2 左、3 右；改前/改后是该边被占用的像素数）
+#[cfg(feature = "taskbar")]
+pub(crate) fn format_work_area_records(recs: &[WorkAreaRecord]) -> String {
+    let mut s = String::new();
+    for r in recs {
+        s.push_str(&format!("{} {} {} {}", r.monitor.left, r.monitor.top, r.monitor.right, r.monitor.bottom));
+        for e in &r.edits {
+            s.push_str(&format!(" {} {} {}", edge_code(e.edge), e.old, e.new));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// 解析 [`format_work_area_records`] 的输出；无法解析的行（含没有任何改动的行）直接跳过
+#[cfg(feature = "taskbar")]
+pub(crate) fn parse_work_area_records(text: &str) -> Vec<WorkAreaRecord> {
+    text.lines()
+        .filter_map(|l| {
+            let n: Vec<i32> = l
+                .split_whitespace()
+                .map(|x| x.parse().ok())
+                .collect::<Option<Vec<i32>>>()?;
+            if n.len() < 7 || (n.len() - 4) % 3 != 0 {
+                return None;
+            }
+            let monitor = ScreenRect::new(n[0], n[1], n[2], n[3]);
+            let edits = n[4..]
+                .chunks(3)
+                .map(|c| {
+                    Some(crate::monitor::EdgeEdit { edge: edge_from_code(c[0])?, old: c[1], new: c[2] })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(WorkAreaRecord { monitor, edits })
+        })
+        .collect()
+}
+/// 用 `recs` 整体替换当前记录，并同步状态文件（空列表会删除文件）
+#[cfg(feature = "taskbar")]
+pub(crate) fn record_work_area_overrides(recs: &[WorkAreaRecord]) {
+    if let Ok(mut g) = WORK_AREA_RECORDS.lock() {
+        *g = recs.to_vec();
+    }
+    let path = state_file(std::process::id());
+    if recs.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else {
+        let _ = std::fs::create_dir_all(state_dir());
+        let _ = std::fs::write(path, format_work_area_records(recs));
+    }
+}
+
+/// 逐条还原：只撤销我们改过的边（且那条边仍是我们设置的值）。返回实际改动了工作区的条数。
+#[cfg(feature = "taskbar")]
+fn restore_work_area_records(recs: &[WorkAreaRecord]) -> usize {
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    let mut restored = 0;
+    // enumerate_monitors 需要调用线程是 Per-Monitor V2 才能得到物理像素坐标
+    let prev = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if let Ok(mons) = crate::monitor::enumerate_monitors() {
+        for r in recs {
+            let Some(m) = mons.iter().find(|m| m.rect == r.monitor) else {
+                continue;
+            };
+            let target = crate::monitor::undo_edits(m.rect, m.work_area, &r.edits);
+            if target != m.work_area && crate::monitor::set_work_area(target).is_ok() {
+                restored += 1;
+            }
+        }
+    }
+    unsafe {
+        let _ = SetThreadDpiAwarenessContext(prev);
+    }
+    restored
+}
+
+/// 还原本进程记录的工作区改动（panic/异常/控制台处理器与 `emergency_restore` 使用），并清除记录与状态文件
+#[cfg(feature = "taskbar")]
+pub(crate) fn restore_recorded_work_areas() {
+    let recs: Vec<WorkAreaRecord> = match WORK_AREA_RECORDS.try_lock() {
+        Ok(mut g) => std::mem::take(&mut *g),
+        // 拿不到锁：退回读状态文件
+        Err(_) => std::fs::read_to_string(state_file(std::process::id()))
+            .map(|t| parse_work_area_records(&t))
+            .unwrap_or_default(),
+    };
+    if recs.is_empty() {
+        return;
+    }
+    restore_work_area_records(&recs);
+    let _ = std::fs::remove_file(state_file(std::process::id()));
+}
+
+/// 还原所有进程遗留的状态文件（看门狗与 `--restore` 使用）。返回还原的条数。
+#[cfg(feature = "taskbar")]
+pub(crate) fn restore_all_work_area_files() -> usize {
+    let Ok(rd) = std::fs::read_dir(state_dir()) else {
+        return 0;
+    };
+    let mut n = 0;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !(name.starts_with("workarea-") && name.ends_with(".txt")) {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(entry.path()) {
+            n += restore_work_area_records(&parse_work_area_records(&text));
+        }
+        let _ = std::fs::remove_file(entry.path());
+    }
+    n
 }
 
 /// 只在本库确实改动过原生外壳时才恢复。
@@ -305,6 +492,9 @@ impl ShellGuard {
     /// 不依赖进程内记录的状态，因此可在**另一个进程**（如看门狗、`--restore` 命令）中调用。
     pub fn emergency_restore_all() {
         Self::emergency_restore();
+        // 其他进程（崩溃的宿主）遗留的工作区改动：按状态文件还原
+        #[cfg(feature = "taskbar")]
+        restore_all_work_area_files();
         unsafe {
             let _ = EnumWindows(Some(show_desktop_views_proc), LPARAM(0));
             if let Some(progman) = find_top_window("Progman", None) {
@@ -331,7 +521,8 @@ impl ShellGuard {
         //    不用 FindWindow：Replace 模式下它会先命中我们自己的同名窗口，导致真正的原生任务栏没被恢复。
         unsafe {
             let _ = EnumWindows(Some(restore_trays_proc), LPARAM(0));
-        }        TASKBAR_HIDDEN_BY_KIT.store(false, Ordering::SeqCst);
+        }
+        TASKBAR_HIDDEN_BY_KIT.store(false, Ordering::SeqCst);
 
         // 3. 注销残留的 AppBar 屏幕保留工作区
         let callback_msg = ACTIVE_APPBAR_MSG.load(Ordering::SeqCst);
@@ -349,6 +540,10 @@ impl ShellGuard {
                 }
             }
         }
+        // 3.5 还原本库改过的工作区（只在当前值仍是我们设置的值时才改回，不覆盖别人之后的改动）
+        #[cfg(feature = "taskbar")]
+        restore_recorded_work_areas();
+
         // 4. 恢复被隐藏的原生桌面图标层
         let desktop_icons_raw = HIDDEN_DESKTOP_ICONS_HWND.swap(0, Ordering::SeqCst);
         if desktop_icons_raw != 0 {

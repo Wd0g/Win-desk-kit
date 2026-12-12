@@ -459,6 +459,8 @@ pub enum WarningCode {
     WatchdogLost,
     /// 看门狗与宿主处在同一个不允许脱离的 Job 中：结束整个 Job（终端/IDE 杀进程树）时看门狗会一起被杀、无人恢复
     WatchdogSharesJob,
+    /// Replace 模式下无法为自绘任务栏预留屏幕工作区（`SPI_SETWORKAREA` 失败）：最大化窗口可能盖住自绘任务栏
+    WorkAreaNotApplied,
     /// 配置要求的系统钩子安装失败（例如 `intercept_win_key` 的低级键盘钩子），对应功能不可用
     HookInstallFailed,
 }

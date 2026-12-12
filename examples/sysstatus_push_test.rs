@@ -34,7 +34,11 @@ fn drain(rx: &std::sync::mpsc::Receiver<ShellEvent>, ms: u64) -> Vec<SysStatusEv
     v
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let config = ShellConfig::builder()
         .mode(ShellMode::Enhance)
         .push_sys_status(Duration::from_millis(200))

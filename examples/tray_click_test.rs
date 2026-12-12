@@ -68,7 +68,11 @@ fn press_escape() {
     }
 }
 
+#[path = "common/mod.rs"]
+mod common;
+
 fn main() -> ShellResult<()> {
+    common::refuse_if_fullscreen_app();
     let mut keywords: Vec<String> = std::env::args().skip(1).collect();
     if keywords.is_empty() {
         keywords = vec!["Clash".into(), "蓝牙".into(), "扬声器".into()];

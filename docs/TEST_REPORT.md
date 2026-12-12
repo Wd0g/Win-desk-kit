@@ -319,3 +319,10 @@ Replace 模式隐藏原生任务栏 2 秒后触发故障，进程死亡后检查
 
 全量代码审计发现 28 个问题（含 6 个 P1），修复与逐项真机验证见 [AUDIT.md](AUDIT.md)。
 
+
+## 附：Replace 模式工作区与异步事件流
+
+- `examples/work_area_test.rs`：29 项真机断言（自动隐藏/不同边/借用对照/他人占用/panic·abort·有无看门狗·`--restore`），
+  过程中会切换任务栏"自动隐藏"，结束时校验 `ABM_GETSTATE` 与工作区回到初始值、注册表 `StuckRects3` 未变。
+- `examples/async_test.rs`：真实 tokio 单线程运行时 + 真实宿主，7 项（含"等待期间心跳照常运行"、取消安全、`Stream` 轮询、shutdown 后以 `None` 结束）。
+- 发现与纠正的错误假设见 [GAPS.md](GAPS.md) 的"本轮实测里纠正的错误假设"。

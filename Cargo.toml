@@ -11,7 +11,7 @@ categories = ["os::windows-apis", "gui"]
 
 [features]
 default = ["taskbar", "tray", "menu", "env_guard"]
-full = ["taskbar", "tray", "menu", "sys-status", "desktop", "apps", "env_guard", "serde"]
+full = ["taskbar", "tray", "menu", "sys-status", "desktop", "apps", "env_guard", "serde", "futures"]
 
 # 1. 任务栏与窗口管理（隐藏原生任务栏、SHAppBarMessage 保留区、EnumWindows + SetWinEventHook、DWM 缩略图）
 taskbar = []
@@ -49,12 +49,17 @@ env-guard = ["env_guard"]
 
 # 可选序列化支持（方便 Tauri / IPC 跨进程传输事件与快照）
 serde = ["dep:serde"]
+futures = ["dep:futures-core"]
 
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"], optional = true }
+futures-core = { version = "0.3", optional = true }
 
 [dev-dependencies]
 serde_json = "1"
+# 真实异步运行时下验证 EventStream（examples/async_test.rs）；库本身不依赖它
+tokio = { version = "1", features = ["rt", "time"] }
+futures-core = "0.3"
 
 [dependencies.windows]
 version = "0.61.3"
