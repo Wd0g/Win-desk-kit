@@ -340,3 +340,10 @@ Replace 模式隐藏原生任务栏 2 秒后触发故障，进程死亡后检查
 
 另：`power_fullscreen_test` 的全屏部分依赖测试窗口真的成为前台窗口，现在先模拟按键获取前台资格并核对，
 拿不到就报告 `[SKIP]` 而不是失败（之前的一次失败正是前台锁，不是库的回归；加固后连续 3 次通过）。
+
+## 附：Replace 下处理第三方 AppBar
+
+- `examples/appbar_host_test.rs`：39 项真机断言，宿主在进程内以 Replace 运行，`appbar_client.exe` 子进程用真实的 `SHAppBarMessage` 注册。
+- 先抓包再实现：同一个客户端在实现前得到 `NEW ok=false` 与全部 `ret=0`；抓到的 64 字节真实报文被用作 `appbar_host` 单元测试的数据。
+- 回归：`tray_e2e_test` 52/52、`power_fullscreen_test` 12/12、`work_area_test` 29/29、`api_test` 16/16、iced 演示端到端，均通过。
+- 只用自己写的客户端验证；没有真正的第三方 AppBar 程序，没有 32 位调用方。

@@ -160,7 +160,7 @@ fn main() -> ShellResult<()> {
 
 | 变体 | 内容 |
 | :--- | :--- |
-| `Taskbar(TaskbarEvent)` | `WindowCreated/Destroyed/Activated/TitleChanged/StateChanged`、`WindowFlashing{hwnd, flashing}`、`WorkAreaChanged{monitor_id, edge, allocated_rect}`、`AppBarRegistrationFailed`、`MonitorsChanged(Vec<MonitorInfo>)`、`NativeTaskbarVisibilityChanged` |
+| `Taskbar(TaskbarEvent)` | `WindowCreated/Destroyed/Activated/TitleChanged/StateChanged`、`WindowFlashing{hwnd, flashing}`、`ExternalAppBarChanged{hwnd, edge, rect}`（Replace 下第三方 AppBar）、`WorkAreaChanged{monitor_id, edge, allocated_rect}`、`AppBarRegistrationFailed`、`MonitorsChanged(Vec<MonitorInfo>)`、`NativeTaskbarVisibilityChanged` |
 | `Tray(TrayEvent)` | `IconAdded/Modified/Removed`、`BalloonNotification`、`TaskbarCreatedBroadcasted` |
 | `Menu(MenuEvent)` | `PopupIntercepted(PopupMenuSnapshot)`、`PopupFallbackNative`（含自绘项，原生菜单保留）、`PopupNotIntercepted{reason}`（读不到，原生菜单保留）、`PopupClosed`（**只**对保持原生显示的那两类菜单发出；被拦截的菜单何时关闭由你决定） |
 | `SysStatus(SysStatusEvent)` | `VolumeChanged`、`PowerChanged`、`NetworkChanged`、`ImeStatusChanged`（按需用 `sys_status::query_*` 主动查询） |
@@ -269,6 +269,35 @@ Replace 下我们不能用 `SHAppBarMessage`，所以屏幕工作区（最大化
   （Replace 运行时无法从外部触发切换），只有"外部改写工作区后库会重新预留"的模拟测试。
 - 多显示器：逻辑按显示器独立，有合成布局的单元测试；**没有第二块屏做真机验证**。`SPI_SETWORKAREA` 靠矩形判断是哪块显示器。
 
+### 作为外壳处理第三方 AppBar（Replace）
+
+Replace 下宿主窗口占用了 `Shell_TrayWnd`，所有程序调用 `SHAppBarMessage` 时消息都发给我们。**以前我们一律忽略**，
+其他 AppBar 程序（侧栏、Rainmeter、别的自绘条）注册会失败。现在像 explorer 一样处理：
+
+| 消息 | 行为 |
+| :-- | :-- |
+| `ABM_NEW` / `ABM_REMOVE` | 注册 / 注销（重复注册返回 FALSE；`enable_appbar(false)` 时拒绝，让对方当普通窗口） |
+| `ABM_QUERYPOS` / `ABM_SETPOS` | 把请求的矩形调整成不压住我们的条与其他 AppBar：沿停靠边保持厚度、往已被占用的位置里面退让；上/下边铺满宽度，左/右边夹在上下占用之间。`SETPOS` 提交后并入工作区 |
+| `ABM_GETTASKBARPOS` | 返回**我们的**任务栏条（边与矩形） |
+| `ABM_GETSTATE` / `ABM_SETSTATE` | 返回 0（我们没有"自动隐藏/始终置顶"设置；实测真实 explorer 在本机也返回 0） |
+| `ABM_GETAUTOHIDEBAR` / `ABM_SETAUTOHIDEBAR`（含 `EX`） | 返回 FALSE：不支持自动隐藏的 AppBar |
+| `ABM_ACTIVATE` / `ABM_WINDOWPOSCHANGED` | 接受，无动作 |
+
+- 位置变化时向**其他**已注册的 AppBar 发 `ABN_POSCHANGED`；全屏应用出现/消失时向全部发 `ABN_FULLSCREENAPP`。
+- 它们占用的位置并入我们的"按边记录的改动"，所以**崩溃时一起被还原**（panic 钩子、看门狗、`--restore`），
+  与"自动隐藏时自己预留"两种机制可以叠加（实测：自动隐藏 + 底部第三方 AppBar → 底部 132px，退出全部撤销）。
+- 进程不注销就消失（崩溃、被杀）：每秒清理，≤4 秒内释放它的预留并发 `ExternalAppBarChanged{rect: None}`。
+- 事件 `ExternalAppBarChanged{hwnd, edge, rect}`：让你的 UI 知道旁边多了/少了什么。
+- 线协议（实测抓包得出，写在 `src/appbar_host.rs` 的模块文档里）：`WM_COPYDATA`，`dwData == 0`，64 字节，结果经
+  `SHLockShared` 写回共享内存。
+
+**局限**：
+- **只用我自己写的客户端验证过**（`examples/appbar_client.rs`，走的是同一个 `SHAppBarMessage`）；**没有用真正的第三方程序（Rainmeter、侧栏）验证**。
+- **32 位调用方**（WOW64）的报文更短、布局不同，目前不支持（返回 0）。
+- **DPI 不感知的 AppBar** 发来的是虚拟化坐标，没有换算。
+- 多显示器：逻辑按显示器分开，没有第二块屏做真机验证。
+- 其他程序若找到的是 explorer 自己的（被我们隐藏的）`Shell_TrayWnd` 而不是我们的，注册会落到 explorer 上；我们把宿主窗口置于最顶层使 `FindWindow` 优先命中它，但没有对这个顺序做保证。
+
 ### 异步
 
 `EventStream`（`ShellHost::start_async` 或 `EventStream::new(rx)`）把事件通道桥接成 `async` 接口，**不依赖任何运行时**
@@ -347,6 +376,8 @@ while let Some(ev) = events.next().await { /* ... */ }
 | `headless_inspector` | 实时打印窗口、系统状态与事件；`--replace` / `--appbar` / `--intercept-menu` / `--watchdog` / `--secs N`；`--restore` 急救 | — |
 | `api_test` | 窗口操作、音量、AppBar 四边与动态更新，逐项 PASS/FAIL | 管理员 |
 | `appbar_test` | AppBar 工作区、模拟显示器变化、全屏检测 | 管理员 |
+| `appbar_client` | 一个"第三方 AppBar"：真实 `SHAppBarMessage` 注册/查询/提交/注销并打印回调（可单独对着 explorer 运行做对照） | — |
+| `appbar_host_test` | Replace 下宿主处理第三方 AppBar：叠放、退让、回调、不注销就消失、全屏回调、与自动隐藏叠加、宿主崩溃还原（会临时切换自动隐藏） | — |
 | `work_area_test` | Replace 模式工作区：自动隐藏、不同边、他人占用、崩溃还原（**会临时切换任务栏自动隐藏设置**，结束时还原并校验） | — |
 | `async_test` | 真实 tokio 运行时里消费真实宿主的异步事件流（会临时改音量并还原） | — |
 | `display_change_test` | **真实切换分辨率**并核对 AppBar 重算（会闪屏） | 管理员 |
@@ -380,7 +411,7 @@ while let Some(ev) = events.next().await { /* ... */ }
 ## 测试
 
 ```powershell
-cargo test --all-features                       # 34 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何与工作区规划、serde 往返、单例、变化检测、应用搜索、异步事件流……）
+cargo test --all-features                       # 39 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何与工作区规划、serde 往返、单例、变化检测、应用搜索、异步事件流……）
 cargo clippy --all-features --all-targets       # 0 警告
 cargo doc --all-features --no-deps              # 公开 API 已全部有文档（#![warn(missing_docs)]），各特性组合 0 警告
 ```

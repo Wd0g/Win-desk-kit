@@ -36,7 +36,7 @@
 | 虚拟桌面（其他桌面的窗口被当作 cloaked 过滤，无切换、无任务视图） | 没有 |
 | 托盘隐藏图标溢出区、`NIS_SHAREDICON` | 没有 |
 | 让**自绘条自己**自动隐藏（`ABM_SETAUTOHIDEBAR`）、`ABM_ACTIVATE` | 没有 |
-| 作为外壳**处理其他程序的 AppBar 注册**（`ABM_NEW/SETPOS` 等发给 `Shell_TrayWnd` 的消息） | 没有。Replace 下这些消息发给了我们自己的宿主窗口，目前没有处理，所以其他 AppBar 程序（侧栏、Rainmeter）在 Replace 下**无法注册** |
+| 作为外壳**处理其他程序的 AppBar 注册**（`ABM_NEW/SETPOS` 等发给 `Shell_TrayWnd` 的消息） | **已做**（见下）。真实 `SHAppBarMessage` 客户端 39/39；**只用自己写的客户端验证过，没有用 Rainmeter、侧栏等真正的第三方程序**；32 位调用方、DPI 不感知的调用方不支持 |
 | 窗口操作：还原、跨显示器移动、置顶 | 没有 |
 | `async` 事件流 | **已做**：`EventStream`（std 实现，不依赖运行时；`futures` feature 下实现 `Stream`），真实 tokio 里 7/7 |
 | 主题/强调色/深色模式变化事件，Acrylic | 没有 |
@@ -49,6 +49,15 @@
 | 自绘条与原生任务栏**不同边**时，原生留下的死区 | 释放死区，预留自绘条那一边 | 真机：顶部 72px 被预留、底部死区释放，退出后恢复 | — |
 | 别的 AppBar 占用了工作区 | 只撤销我们自己改的那几条边 | 真机：运行期间占用右侧 100px，退出后保留 | 多显示器真机 |
 | 崩溃后残留 | 状态文件 + 进程内处理器 + 看门狗 + `--restore` | 真机：panic、abort+看门狗都还原；abort 无看门狗**残留**（已知限制），`--restore` 清理 | 同上 |
+
+### Replace 下作为外壳处理第三方 AppBar
+
+| 缺口 | 现在 | 验证 | 仍然缺的 |
+| :-- | :-- | :-- | :-- |
+| 其他 AppBar 程序在 Replace 下注册失败（消息发给了我们的宿主窗口却被忽略） | `ABM_NEW/REMOVE/QUERYPOS/SETPOS/GETTASKBARPOS/GETSTATE/…` | 真机，真实 `SHAppBarMessage`：右/下/上/左、同一边叠放、先来的收到 `ABN_POSCHANGED`、全屏时收到 `ABN_FULLSCREENAPP`、不注销就消失 ≤4 秒清理 | 真正的第三方程序；32 位调用方；DPI 不感知；多显示器 |
+| 第三方 AppBar 的预留与我们自己的预留叠加、崩溃后还原 | 并入"按边记录的改动" | 自动隐藏 + 底部第三方：132px，退出全部撤销；panic（无看门狗）与 abort（有看门狗）崩溃后都还原 | — |
+
+抓包得到的线协议见 `src/appbar_host.rs` 模块文档。改动前同一个客户端的输出是 `NEW ok=false`、`QUERYPOS/SETPOS ret=0` 且原样返回矩形，所以这些断言在改动前会失败。
 
 ### 本轮实测里纠正的错误假设
 

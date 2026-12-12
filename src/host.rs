@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-#[cfg(feature = "tray")]
+#[cfg(any(feature = "tray", feature = "taskbar"))]
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -133,6 +133,9 @@ struct PumpSharedContext {
     /// 全屏状态：(最近一次上报值, ABN_FULLSCREENAPP 给出的显示器, 几何检测给出的显示器)
     #[cfg(feature = "taskbar")]
     fullscreen: Mutex<FullscreenState>,
+    /// Replace 模式下，向我们注册的第三方 AppBar（宿主窗口占用了 `Shell_TrayWnd`，它们的 `SHAppBarMessage` 都发给我们）
+    #[cfg(feature = "taskbar")]
+    appbar_clients: Mutex<Vec<crate::appbar_host::Client>>,
     /// 已收到唤醒通知、延后重同步计时器尚未到点
     resume_pending: AtomicBool,
     /// 与 `ShellHost::running` 共享：为 false 表示 `shutdown()` 已发起，只有此时才处理关闭/退出消息
@@ -655,6 +658,8 @@ fn run_message_pump_thread(
             #[cfg(feature = "taskbar")]
             fullscreen: Mutex::new(FullscreenState::default()),
             running: Arc::clone(&running),
+            #[cfg(feature = "taskbar")]
+            appbar_clients: Mutex::new(Vec::new()),
             resume_pending: AtomicBool::new(false),
             watchdog,
             watchdog_lost_reported: AtomicBool::new(false),
@@ -833,13 +838,21 @@ unsafe extern "system" fn host_wnd_proc(
     if let Some(ctx) = get_global_pump_ctx() {
         match msg {
             WM_COPYDATA => {
+                // AppBar 协议（dwData == 0）：Replace 下所有程序的 SHAppBarMessage 都发给我们，必须像 explorer 一样处理
+                #[cfg(feature = "taskbar")]
+                if ctx.config.mode == ShellMode::Replace {
+                    let cds_ptr = lparam.0 as *const COPYDATASTRUCT;
+                    if !cds_ptr.is_null() && unsafe { (*cds_ptr).dwData } == 0 {
+                        return handle_appbar_message(&ctx, cds_ptr);
+                    }
+                }
                 #[cfg(feature = "tray")]
                 {
                     let cds_ptr = lparam.0 as *const COPYDATASTRUCT;
                     if std::env::var_os("WDK_DEBUG_COPYDATA").is_some() && !cds_ptr.is_null() {
                         let cds = unsafe { &*cds_ptr };
                         if cds.dwData != crate::tray::SH_TRAY_COPYDATA_ID {
-                            let n = (cds.cbData as usize).min(64);
+                            let n = (cds.cbData as usize).min(160);
                             let bytes: Vec<String> = if cds.lpData.is_null() {
                                 Vec::new()
                             } else {
@@ -852,6 +865,7 @@ unsafe extern "system" fn host_wnd_proc(
                                 "[copydata] dwData={} cbData={} from_wparam={:#x} bytes={}",
                                 cds.dwData, cds.cbData, wparam.0, bytes.join(" ")
                             );
+
                         }
                     }
                     // Shell_NotifyIconGetRect 请求（dwData == 3）
@@ -1332,6 +1346,8 @@ fn sync_appbars(ctx: &PumpSharedContext) {
             mons.iter().filter(|m| m.is_primary).collect()
         };
         let mut records_changed = false;
+        // 第三方 AppBar：先清掉已经不存在的（崩溃/被杀不会发 ABM_REMOVE），再把它们占用的位置并入下面的规划
+        let clients = prune_clients(ctx);
         // 用户切换了"自动隐藏"：explorer 重写了工作区，旧记录作废（见字段说明）
         let docked_now = mons
             .iter()
@@ -1354,6 +1370,8 @@ fn sync_appbars(ctx: &PumpSharedContext) {
             let thickness_px = crate::monitor::dip_to_px(thickness, m.dpi);
             let plan = plan_replace_work_area(m.rect, base, edge, thickness_px, native);
             let want = plan.new_work_area.unwrap_or(base);
+            // 第三方 AppBar 占用的位置（它们的矩形是从显示器边缘算起、已经叠在我们的条之外）并入工作区
+            let want = crate::appbar_host::apply_clients(m.rect, want, client_extents(&clients, m.rect, None));
 
             // 当前值与想要的值不同才动手；设置后读回系统实际生效的值（可能被系统微调）
             let mut final_wa = current;
@@ -1658,6 +1676,15 @@ fn publish_fullscreen(ctx: &PumpSharedContext) {
         },
     };
     let _ = ctx.event_tx.send(ShellEvent::EnvGuard(ev));
+    // 第三方 AppBar 也需要知道（真实 explorer 会发 ABN_FULLSCREENAPP，让它们自己让位）
+    if ctx.config.mode == ShellMode::Replace {
+        notify_clients(
+            ctx,
+            None,
+            windows::Win32::UI::Shell::ABN_FULLSCREENAPP,
+            now.is_some() as isize,
+        );
+    }
 }
 
 /// 全屏检测：几何判断（覆盖整屏且无标题栏）与 `SHQueryUserNotificationState`（系统对"忙/D3D 全屏/演示模式"的判断，
@@ -1706,6 +1733,249 @@ fn resync_after_resume(ctx: &PumpSharedContext, hwnd: HWND) {
 
 #[cfg(not(feature = "taskbar"))]
 fn resync_after_resume(_ctx: &PumpSharedContext, _hwnd: HWND) {}
+
+// ───────────────────────── 作为外壳处理第三方 AppBar ─────────────────────────
+
+/// 包含 `rc` 中心点的显示器；没有则取主显示器
+#[cfg(feature = "taskbar")]
+fn monitor_containing(rc: ScreenRect) -> Option<MonitorInfo> {
+    let ms = enumerate_monitors().ok()?;
+    let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+    ms.iter()
+        .find(|m| cx >= m.rect.left && cx < m.rect.right && cy >= m.rect.top && cy < m.rect.bottom)
+        .or_else(|| ms.iter().find(|m| m.is_primary))
+        .or(ms.first())
+        .cloned()
+}
+
+/// 把共享内存里的 `uEdge`（+12）与 `rc`（+16）改成 `edge_abe` / `rc`（见 `appbar_host` 的线协议说明）
+#[cfg(feature = "taskbar")]
+fn write_back_shared(m: &crate::appbar_host::WireMsg, edge_abe: u32, rc: ScreenRect) {
+    if m.shared == 0 {
+        return;
+    }
+    let p = unsafe {
+        windows::Win32::UI::Shell::SHLockShared(windows::Win32::Foundation::HANDLE(m.shared as *mut _), m.pid)
+    } as *mut u8;
+    if p.is_null() {
+        return;
+    }
+    unsafe {
+        (p.add(12) as *mut u32).write_unaligned(edge_abe);
+        let r = [rc.left, rc.top, rc.right, rc.bottom];
+        for (i, v) in r.iter().enumerate() {
+            (p.add(16 + 4 * i) as *mut i32).write_unaligned(*v);
+        }
+        let _ = windows::Win32::UI::Shell::SHUnlockShared(p as *const _);
+    }
+}
+
+/// 某块显示器上，第三方 AppBar 已提交位置所占用的各边像素；`except` 指定要排除的窗口（QUERYPOS/SETPOS 时排除自己）
+#[cfg(feature = "taskbar")]
+fn client_extents(
+    clients: &[crate::appbar_host::Client],
+    monitor: ScreenRect,
+    except: Option<usize>,
+) -> crate::appbar_host::Extents {
+    let mut ext = crate::appbar_host::Extents::default();
+    for c in clients {
+        if Some(c.hwnd) == except {
+            continue;
+        }
+        if let Some(r) = c.rect {
+            let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            if cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom {
+                ext.set_max(c.edge, crate::appbar_host::extent_of(monitor, c.edge, r));
+            }
+        }
+    }
+    ext
+}
+
+/// 我们自己的任务栏条在某块显示器上占用的各边像素
+#[cfg(feature = "taskbar")]
+fn own_extents(ctx: &PumpSharedContext, mon: &MonitorInfo) -> crate::appbar_host::Extents {
+    let mut e = crate::appbar_host::Extents::default();
+    if let Ok(st) = ctx.appbar.try_lock() {
+        if let Some(strip) = st.vacated.get(&mon.id) {
+            e.set_max(st.edge, crate::appbar_host::extent_of(mon.rect, st.edge, *strip));
+        }
+    }
+    e
+}
+
+/// 向第三方 AppBar 发回调通知（`ABN_*`）；`except` 指定不通知的窗口（触发变化的那个）
+#[cfg(feature = "taskbar")]
+fn notify_clients(ctx: &PumpSharedContext, except: Option<usize>, abn: u32, lparam: isize) {
+    let list: Vec<(usize, u32)> = match ctx.appbar_clients.lock() {
+        Ok(g) => g.iter().filter(|c| Some(c.hwnd) != except && c.callback != 0).map(|c| (c.hwnd, c.callback)).collect(),
+        Err(_) => return,
+    };
+    for (hwnd, cb) in list {
+        unsafe {
+            let _ = PostMessageW(Some(usize_to_hwnd(hwnd)), cb, WPARAM(abn as usize), LPARAM(lparam));
+        }
+    }
+}
+
+/// 清掉已经不存在的第三方 AppBar（进程崩溃或被杀不会发 `ABM_REMOVE`），返回当前仍有效的客户端快照
+#[cfg(feature = "taskbar")]
+fn prune_clients(ctx: &PumpSharedContext) -> Vec<crate::appbar_host::Client> {
+    let mut gone = Vec::new();
+    let snapshot = match ctx.appbar_clients.lock() {
+        Ok(mut g) => {
+            g.retain(|c| {
+                let alive = is_valid_window(usize_to_hwnd(c.hwnd));
+                if !alive {
+                    gone.push(*c);
+                }
+                alive
+            });
+            g.clone()
+        }
+        Err(_) => return Vec::new(),
+    };
+    for c in &gone {
+        let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::ExternalAppBarChanged {
+            hwnd: c.hwnd,
+            edge: c.edge,
+            rect: None,
+        }));
+    }
+    if gone.iter().any(|c| c.rect.is_some()) {
+        notify_clients(ctx, None, windows::Win32::UI::Shell::ABN_POSCHANGED, 0);
+    }
+    snapshot
+}
+
+/// 处理 `SHAppBarMessage` 发来的 `WM_COPYDATA`（`dwData == 0`）。返回值就是 `SHAppBarMessage` 的返回值。
+#[cfg(feature = "taskbar")]
+fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT) -> LRESULT {
+    use crate::appbar_host::{abe_from_edge, edge_from_abe, parse_wire, place_appbar, Client, Extents};
+    use windows::Win32::UI::Shell::{
+        ABM_ACTIVATE, ABM_GETAUTOHIDEBAR, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABM_GETTASKBARPOS, ABM_NEW,
+        ABM_QUERYPOS, ABM_REMOVE, ABM_SETAUTOHIDEBAR, ABM_SETAUTOHIDEBAREX, ABM_SETPOS, ABM_SETSTATE,
+        ABM_WINDOWPOSCHANGED, ABN_POSCHANGED,
+    };
+    let cds = unsafe { &*cds_ptr };
+    if cds.lpData.is_null() {
+        return LRESULT(0);
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
+    let Some(m) = parse_wire(bytes) else {
+        if std::env::var_os("WDK_DEBUG_COPYDATA").is_some() {
+            eprintln!("[appbar] 无法解析的报文 cbData={}（32 位调用方？目前不支持）", cds.cbData);
+        }
+        return LRESULT(0);
+    };
+    let hwnd_raw = m.hwnd as usize;
+    if std::env::var_os("WDK_DEBUG_COPYDATA").is_some() {
+        eprintln!("[appbar] msg={} hwnd={hwnd_raw:#x} edge={} rc={:?}", m.message, m.edge, m.rc);
+    }
+
+    match m.message {
+        ABM_NEW => {
+            // 没有启用工作区管理时我们没有能力兑现 AppBar 的预留，明确拒绝，让对方当作普通窗口处理
+            if !ctx.config.enable_appbar || !is_valid_window(usize_to_hwnd(hwnd_raw)) {
+                return LRESULT(0);
+            }
+            let Ok(mut g) = ctx.appbar_clients.lock() else {
+                return LRESULT(0);
+            };
+            if g.iter().any(|c| c.hwnd == hwnd_raw) {
+                return LRESULT(0); // 已经注册过：与真实系统一致，返回 FALSE
+            }
+            g.push(Client {
+                hwnd: hwnd_raw,
+                callback: m.callback,
+                edge: edge_from_abe(m.edge).unwrap_or(AppBarEdge::Bottom),
+                rect: None,
+            });
+            LRESULT(1)
+        }
+        ABM_REMOVE => {
+            let removed = ctx.appbar_clients.lock().ok().and_then(|mut g| {
+                g.iter().position(|c| c.hwnd == hwnd_raw).map(|i| g.remove(i))
+            });
+            if let Some(c) = removed {
+                let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::ExternalAppBarChanged {
+                    hwnd: c.hwnd,
+                    edge: c.edge,
+                    rect: None,
+                }));
+                if c.rect.is_some() {
+                    sync_appbars(ctx);
+                    notify_clients(ctx, Some(hwnd_raw), ABN_POSCHANGED, 0);
+                }
+            }
+            LRESULT(1)
+        }
+        ABM_QUERYPOS | ABM_SETPOS => {
+            let Some(edge) = edge_from_abe(m.edge) else {
+                return LRESULT(0);
+            };
+            let Some(mon) = monitor_containing(m.rc) else {
+                return LRESULT(0);
+            };
+            // 同一条边上已被占用的像素：我们自己的任务栏条 + 其他第三方 AppBar
+            let clients = prune_clients(ctx);
+            let mut others: Extents = own_extents(ctx, &mon);
+            let theirs = client_extents(&clients, mon.rect, Some(hwnd_raw));
+            for e in [AppBarEdge::Top, AppBarEdge::Bottom, AppBarEdge::Left, AppBarEdge::Right] {
+                others.set_max(e, theirs.get(e));
+            }
+            let placed = place_appbar(mon.rect, edge, m.rc, others);
+            write_back_shared(&m, m.edge, placed);
+
+            if m.message == ABM_SETPOS {
+                let changed = ctx
+                    .appbar_clients
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| {
+                        g.iter_mut().find(|c| c.hwnd == hwnd_raw).map(|c| {
+                            let changed = c.rect != Some(placed) || c.edge != edge;
+                            c.rect = Some(placed);
+                            c.edge = edge;
+                            changed
+                        })
+                    })
+                    .unwrap_or(false);
+                if changed {
+                    let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::ExternalAppBarChanged {
+                        hwnd: hwnd_raw,
+                        edge,
+                        rect: Some(placed),
+                    }));
+                    sync_appbars(ctx);
+                    notify_clients(ctx, Some(hwnd_raw), ABN_POSCHANGED, 0);
+                }
+            }
+            LRESULT(1)
+        }
+        ABM_GETTASKBARPOS => {
+            // 告诉调用方"任务栏"（也就是我们自己的条）在哪：主显示器上的条带
+            let primary = enumerate_monitors().ok().and_then(|v| v.into_iter().find(|m| m.is_primary));
+            let strip = primary.and_then(|p| {
+                ctx.appbar.try_lock().ok().and_then(|st| st.vacated.get(&p.id).map(|r| (st.edge, *r)))
+            });
+            match strip {
+                Some((edge, rect)) => {
+                    write_back_shared(&m, abe_from_edge(edge), rect);
+                    LRESULT(1)
+                }
+                None => LRESULT(0),
+            }
+        }
+        // 与真实系统一致：没有自动隐藏的 AppBar，也不支持把它设为自动隐藏（返回 FALSE，调用方应退回普通 AppBar）
+        ABM_GETAUTOHIDEBAR | ABM_GETAUTOHIDEBAREX | ABM_SETAUTOHIDEBAR | ABM_SETAUTOHIDEBAREX => LRESULT(0),
+        // 任务栏状态：我们没有"自动隐藏/始终置顶"这类设置，返回 0（实测真实 explorer 在本机也返回 0）
+        ABM_GETSTATE => LRESULT(0),
+        ABM_SETSTATE => LRESULT(0),
+        ABM_ACTIVATE | ABM_WINDOWPOSCHANGED => LRESULT(1),
+        _ => LRESULT(0),
+    }
+}
 
 /// 退出时撤销本库对工作区做的改动（只撤销我们改过的边，且那条边仍是我们设置的值），并清除记录与状态文件
 #[cfg(feature = "taskbar")]

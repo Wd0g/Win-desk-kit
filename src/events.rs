@@ -1,4 +1,4 @@
-﻿//! 无头外壳事件流与纯数据快照定义
+//! 无头外壳事件流与纯数据快照定义
 //!
 //! 所有结构体均为纯 Rust 数据（`Send + Sync + Clone`），不含裸指针，
 //! 可直接通过 `std::sync::mpsc` 或异步通道投递给任意 UI 渲染线程，也可序列化通过 IPC 传输。
@@ -238,6 +238,17 @@ pub enum TaskbarEvent {
     },
     /// 窗口状态或位置变更（最小化/最大化/恢复）
     WindowStateChanged(WindowSnapshot),
+    /// **Replace 模式**下，第三方 AppBar（侧栏、Rainmeter、别的自绘条）注册/移动/注销。
+    ///
+    /// 它们占用的屏幕位置已经由库并入了工作区，这个事件让你的 UI 知道旁边多了/少了什么（例如在同一条边上要不要让位）。
+    ExternalAppBarChanged {
+        /// 该 AppBar 的窗口 `HWND`
+        hwnd: usize,
+        /// 停靠边
+        edge: AppBarEdge,
+        /// 提交的位置（物理像素）；`None` 表示它已经注销或已不存在
+        rect: Option<ScreenRect>,
+    },
     /// 窗口请求用户注意（`FlashWindowEx`，任务栏按钮闪烁）开始或结束。
     ///
     /// 来自系统的 ShellHook 通知：`HSHELL_FLASH` 表示开始闪烁；之后收到 `HSHELL_REDRAW`

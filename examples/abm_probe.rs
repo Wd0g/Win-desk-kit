@@ -1,4 +1,4 @@
-//! 探针：最小化的 SHAppBarMessage(ABM_NEW) 在本系统上是否可用
+﻿//! 探针：最小化的 SHAppBarMessage(ABM_NEW) 在本系统上是否可用（权限、窗口样式、回调消息等不同组合）。
 use std::mem::size_of;
 use windows::core::w;
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};

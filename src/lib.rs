@@ -33,6 +33,9 @@ pub mod stream;
 pub mod win32_utils;
 
 #[cfg(feature = "taskbar")]
+pub(crate) mod appbar_host;
+
+#[cfg(feature = "taskbar")]
 pub mod monitor;
 
 #[cfg(feature = "taskbar")]
