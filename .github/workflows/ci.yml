@@ -1,0 +1,130 @@
+# 持续集成：只做"不需要真实桌面交互"的检查。
+#
+# 重要：这个库的大部分行为（隐藏任务栏、托盘接管、AppBar、崩溃还原……）只能在真实桌面上用 `examples/` 里的
+# 真机测试验证，GitHub 的 runner 做不了这些——所以 CI 绿灯只说明"能编译、静态检查和纯逻辑单元测试通过"，
+# 不说明外壳行为正确。真机测试结果见 docs/TEST_REPORT.md。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# 全部用 bash（-eo pipefail）：Windows runner 默认的 PowerShell 在多行脚本里只看最后一条命令的退出码，
+# 前面的命令失败会被吞掉，CI 会假绿。
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # 编译、clippy、文档、单元测试（全部 feature）
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 工具链
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+      - name: clippy（全部 feature，所有目标，警告即失败）
+        run: cargo clippy --all-features --all-targets -- -D warnings
+      - name: 文档（警告即失败，库要求 #![warn(missing_docs)]）
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --all-features --no-deps
+      - name: 单元测试与文档测试（全部 feature）
+        run: cargo test --all-features
+      # 防止"默认 feature 下示例编译失败"回归：克隆仓库直接 cargo test 必须能编译所有示例
+      - name: 默认 feature 下的示例也要能编译
+        run: cargo build --examples
+      - name: 默认 feature 下的测试
+        run: cargo test
+
+  # 每种 feature 组合单独编译，且不允许任何警告
+  features:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - "(none)"
+          - "taskbar"
+          - "tray"
+          - "menu"
+          - "sys-status"
+          - "desktop"
+          - "apps"
+          - "env_guard"
+          - "serde"
+          - "futures"
+          - "tray,menu"
+          - "taskbar,menu"
+          - "desktop,apps"
+          - "sys-status,env_guard"
+          - "taskbar,futures"
+          - "taskbar,tray,menu,env_guard"
+          - "taskbar,tray,menu,sys-status,desktop,apps,env_guard,serde,futures"
+    steps:
+      - uses: actions/checkout@v4
+      - name: 工具链
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: cargo check --lib（只启用这一组 feature）
+        env:
+          RUSTFLAGS: -D warnings
+          FEATURES: ${{ matrix.features }}
+        run: |
+          if [ "$FEATURES" = "(none)" ]; then
+            cargo check --lib --no-default-features
+          else
+            cargo check --lib --no-default-features --features "$FEATURES"
+          fi
+
+  # 最低支持的 Rust 版本（只检查库本身；示例和测试不保证能在这个版本编译）
+  msrv:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 工具链
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup toolchain install 1.75 --profile minimal
+      # 仓库里提交的 Cargo.lock 可能含有要求更新 Rust 的依赖版本。
+      # 用 stable 的 MSRV 感知解析器（fallback）重新生成锁文件，让依赖选到能在 1.75 下编译的版本
+      - name: 生成 MSRV 兼容的锁文件
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+        run: |
+          rm Cargo.lock
+          cargo +stable generate-lockfile
+      - name: cargo +1.75 check --lib --all-features
+        run: cargo +1.75 check --lib --all-features
+
+  # iced 演示是独立工程（不在根工作区里），单独确认它仍然能编译
+  demo:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 工具链
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - name: 演示工程编译
+        working-directory: demo/iced-shell
+        run: cargo build
+      - name: 演示工程 clippy
+        working-directory: demo/iced-shell
+        run: cargo clippy -- -D warnings

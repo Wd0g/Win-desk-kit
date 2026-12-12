@@ -369,3 +369,16 @@ Replace 模式隐藏原生任务栏 2 秒后触发故障，进程死亡后检查
 
 放大镜这条**没有做成可重复的示例**：触发停靠要向前台发 Ctrl+Alt+D 按键，我不愿意把一个往别人窗口里发按键的测试留在仓库里；这次是手动跑的，Ctrl+Alt+D 发出时放大镜刚启动并在前台。
 注册表里设 `MagnificationMode=3` 的做法我也试过，没有切到停靠，所以不能靠它自动化。
+
+## 附：发布前整理时发现的问题
+
+- **默认 feature 下 `cargo test` / `cargo build --examples` 编译失败。** 7 个示例（`api_test`、`apps_test`、`async_test`、
+  `desktop_icons_test`、`desktop_test`、`ime_probe`、`sysstatus_push_test`）依赖非默认 feature。我此前所有验证都用 `--all-features`，
+  所以一直没发现——任何人克隆仓库直接 `cargo test` 都会失败。现在用 `required-features` 声明，默认 feature 下 `cargo test` 通过（35 个单元测试）。
+  注意 `cargo build` 遇到第一个失败就会停，要用 `--keep-going` 才能看全；我第一次列出的失败清单因此漏了 `ime_probe`。
+- **CI 脚本的两个坑，只有把每个 step 的命令原样在本地跑一遍才暴露：** `--features ""` 会被 cargo 拒绝（空组合那一项会让 CI 变红）；
+  GitHub 的 Windows 默认 shell 是 PowerShell，多行脚本里前面的命令失败会被吞掉、只看最后一条命令的退出码，会让"示例必须能编译"这类检查假绿。
+  现在全局用 `bash -eo pipefail`，并用"前一条失败、后一条成功"的对照脚本确认会正确失败。
+- **CI 本身没有在 GitHub 上跑过。** 本地做到的是：YAML 能解析，每个 job 的命令原样跑过且通过，MSRV job 在临时副本里完整重放。
+  没法本地验证的：GitHub runner 上的环境差异（例如没有真实显示器、没有音频设备时 `lib.rs` 的单例测试会启动宿主窗口、
+  `monitor` 的显示器枚举测试）。推送后第一次运行如果有红灯，以那次结果为准。

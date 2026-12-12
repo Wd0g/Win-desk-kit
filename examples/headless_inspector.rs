@@ -45,7 +45,7 @@ fn main() -> ShellResult<()> {
         .build();
 
     println!("=========================================================");
-    println!(" Win-desk-kit (Headless Shell Core) V0.2 实时检视器");
+    println!(" Win-desk-kit (Headless Shell Core) V0.3 实时检视器");
     println!(" 当前模式: {:?}", config.mode);
     println!("=========================================================");
 

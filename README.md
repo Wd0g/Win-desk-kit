@@ -1,6 +1,6 @@
 ﻿# win-desk-kit — Windows 桌面外壳无头底层库
 
-> 状态：**实验性**（v0.2）。所有结论都来自在**一台**机器（Windows 11 build 28000 / 26H1，单显示器 3840×2160 @150%）上的实测，
+> 状态：**实验性**（v0.3）。所有结论都来自在**一台**机器（Windows 11 build 28000 / 26H1，单显示器 3840×2160 @150%）上的实测，
 > 未在 Windows 10 或其他 Win11 版本上验证，详见 [已知限制](#已知限制)。
 
 `win-desk-kit` 是一个纯 Rust 库：它接管（或旁路监听）Windows 原生桌面外壳 `explorer.exe` 的视觉与交互部分，
@@ -50,7 +50,8 @@
 ## 环境与权限（必读）
 
 - **系统**：Windows 10 / 11。**仅在 Windows 11 build 28000 上验证过**。
-- **工具链**：Rust 稳定版（开发用 1.100），依赖 `windows` crate 0.61。`rust-version = "1.75"` 已用 Rust 1.75 + 兼容的锁文件对库（全部特性）做过 `cargo check`；示例与演示工程未在 1.75 上验证。
+- **工具链**：Rust 稳定版（开发用 1.100），依赖 `windows` crate 0.61。`rust-version = "1.75"` 已用 Rust 1.75 + 兼容的锁文件对库（全部特性）做过 `cargo check`（CI 里每次都会跑）；**示例、测试与演示工程不保证能在 1.75 上编译**。
+- **范围**：只支持 64 位 Windows。32 位系统、32 位进程（WOW64）调用方都不在范围内。
 - **管理员权限**：在已测系统上，以下能力在**非管理员**进程里会被系统拒绝（`ERROR_ACCESS_DENIED`），以管理员运行才成功：
 
   | 能力 | 非管理员 | 管理员 |
@@ -293,7 +294,7 @@ Replace 下宿主窗口占用了 `Shell_TrayWnd`，所有程序调用 `SHAppBarM
 
 **局限**：
 - **真实程序验证：Windows 自带的放大镜（停靠模式）**注册成功——它发的是 `ABM_NEW`→`QUERYPOS`→`SETPOS`→每条边的 `GETAUTOHIDEBAR`/`GETSTATE`，工作区顶部随之预留 150px，被强杀（没发 `ABM_REMOVE`）后 ≤3 秒清理。除此之外只用自己写的客户端（`examples/appbar_client.rs`，同一个 `SHAppBarMessage`）验证过。**没有验证过 Rainmeter 之外的第三方侧栏**；注意 **Rainmeter 本身不使用 AppBar 协议**（小组件是普通桌面窗口），不在这条覆盖范围内。
-- **32 位调用方**（WOW64）的报文更短、布局不同，目前不支持（返回 0）。
+- **32 位调用方**（WOW64）的报文更短、布局不同，**不支持，也不计划支持**（返回 0）。本库的范围只含 64 位 Windows。
 - **DPI 不感知的 AppBar** 发来的是虚拟化坐标，没有换算。
 - 多显示器：逻辑按显示器分开，没有第二块屏做真机验证。
 - 其他程序若找到的是 explorer 自己的（被我们隐藏的）`Shell_TrayWnd` 而不是我们的，注册会落到 explorer 上；我们把宿主窗口置于最顶层使 `FindWindow` 优先命中它，但没有对这个顺序做保证。
@@ -412,10 +413,21 @@ while let Some(ev) = events.next().await { /* ... */ }
 ## 测试
 
 ```powershell
+cargo test                                      # 默认 feature：35 个单元测试 + 文档测试（示例里需要 sys-status / desktop / apps / futures 的会被跳过）
 cargo test --all-features                       # 39 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何与工作区规划、serde 往返、单例、变化检测、应用搜索、异步事件流……）
 cargo clippy --all-features --all-targets       # 0 警告
 cargo doc --all-features --no-deps              # 公开 API 已全部有文档（#![warn(missing_docs)]），各特性组合 0 警告
 ```
+
+**示例都假设默认 feature**（`--no-default-features` 下大部分示例编译不过，这是有意的：它们演示的就是默认能力）；
+需要额外 feature 的示例在 `Cargo.toml` 里用 `required-features` 声明，缺 feature 时被跳过而不是让整个构建失败。
+
+### 持续集成
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 GitHub 的 Windows runner 上检查：clippy（`-D warnings`）、文档（`-D warnings`）、
+单元测试、默认 feature 下示例能编译、17 种 feature 组合、MSRV 1.75（只管库）、iced 演示工程。
+**CI 绿灯只说明"能编译、静态检查通过、纯逻辑单元测试通过"**，不说明外壳行为正确——隐藏任务栏、托盘接管、AppBar、崩溃还原这些
+只能在真实桌面上用下面的示例验证，runner 做不了。
 
 单元测试之外的验证都是**真机交互式**的（上表中的示例）。一次完整的回归结果（含每一步的发现、失败原因与修复）见
 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)；代码审计发现的 28 个问题、修复与逐项验证见 [`docs/AUDIT.md`](docs/AUDIT.md)。摘要：
@@ -465,6 +477,6 @@ LICENSE-MIT / LICENSE-APACHE
 ## 许可
 
 `MIT OR Apache-2.0`，见 [LICENSE-MIT](LICENSE-MIT) 与 [LICENSE-APACHE](LICENSE-APACHE)。
-`LICENSE-MIT` 里的版权人是占位的 “win-desk-kit contributors”，发布前请改成实际的版权所有者。
+`LICENSE-MIT` 里的版权人写的是 “win-desk-kit contributors”（项目有意采用的署名，表示所有贡献者共同持有，不署个人名字）。
 
 

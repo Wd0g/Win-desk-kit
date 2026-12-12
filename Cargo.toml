@@ -1,13 +1,20 @@
 ﻿[package]
 name = "win-desk-kit"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Windows 桌面外壳无头底层库：把任务栏、托盘、原生菜单与系统状态封装为纯数据事件流（仅在 Windows 11 上验证）"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
+repository = "https://github.com/Wd0g/Win-desk-kit"
 keywords = ["windows", "shell", "taskbar", "tray", "headless"]
 categories = ["os::windows-apis", "gui"]
+
+# docs.rs 默认在 Linux 上构建；这是 Windows 专用的库，指定 Windows 目标并打开全部 feature，文档才完整
+[package.metadata.docs.rs]
+default-target = "x86_64-pc-windows-msvc"
+targets = ["x86_64-pc-windows-msvc"]
+all-features = true
 
 [features]
 default = ["taskbar", "tray", "menu", "env_guard"]
@@ -90,4 +97,35 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# ── 示例所需的、默认 feature 之外的 feature ──
+# 没有这些声明时，`cargo test` / `cargo build --examples`（默认 feature）会因为找不到模块而编译失败。
+# 声明之后缺 feature 的示例会被跳过，而不是让整个构建失败。
+
+[[example]]
+name = "api_test"
+required-features = ["sys-status"]
+
+[[example]]
+name = "apps_test"
+required-features = ["apps"]
+
+[[example]]
+name = "async_test"
+required-features = ["sys-status", "futures"]
+
+[[example]]
+name = "desktop_icons_test"
+required-features = ["desktop"]
+
+[[example]]
+name = "desktop_test"
+required-features = ["desktop"]
+
+[[example]]
+name = "ime_probe"
+required-features = ["sys-status"]
+
+[[example]]
+name = "sysstatus_push_test"
+required-features = ["sys-status"]
 
