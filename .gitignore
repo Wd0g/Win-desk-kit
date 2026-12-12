@@ -1,0 +1,9 @@
+﻿# Rust 构建产物（根工程与独立的 demo 工程各有一个 target）
+/target/
+/demo/*/target/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+*.swp

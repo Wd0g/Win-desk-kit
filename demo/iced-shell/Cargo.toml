@@ -1,0 +1,15 @@
+[package]
+name = "iced-shell"
+version = "0.1.0"
+edition = "2021"
+description = "win-desk-kit 的 iced 演示：用事件流驱动一个自绘任务栏（窗口列表、托盘、菜单、系统状态）"
+publish = false
+
+# 独立工作区：不要把 iced 及其依赖拖进库本身的依赖树
+[workspace]
+
+[dependencies]
+win-desk-kit = { path = "../..", features = ["full"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "image", "tokio", "crisp"] }
+windows = { version = "0.61.3", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

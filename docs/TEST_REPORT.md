@@ -1,0 +1,321 @@
+﻿# 实测记录与发现（按时间顺序）
+
+> 这是开发过程中逐项实机验证的原始记录，保留了每一步的发现、失败原因与修复。
+> 对外文档请看 [../README.md](../README.md)；各测试对应的可运行示例见 [../examples/](../examples/)。
+> 测试环境：Windows 11 build 28000（26H1），单显示器 3840×2160 @150%，除注明外均为管理员权限。
+>
+> **说明**：下面第一至第三节是项目早期的设计文档，其中的“快速开始”“安全保护”表格已过时，以新 README 为准；
+> 第四节起的内容仍是有效的实测记录。
+
+---
+# Win-desk-kit (Headless Shell Core)
+
+**Windows 桌面重塑无头底层库** —— 纯数据驱动、无 UI 渲染耦合、兼容 Windows 10 至 Windows 11 最新版的 Rust 底层桌面外壳接管引擎。
+
+负责屏蔽并接管 Windows 原生桌面外壳（`explorer.exe` 的视觉与交互部分），将底层的 Win32 / COM / WinRT 复杂通信封装为安全的 Rust 结构体与事件流（`mpsc::Receiver<ShellEvent>`），供上层任意 UI 框架（`egui`、`iced`、`GPUI`、`Tauri`、`Slint` 等）构建高度定制化的桌面环境。
+
+---
+
+## 一、 核心设计原则
+
+1. **Headless（无头架构）**
+   库内不含任何图形绘制代码，仅通过 `std::sync::mpsc::Receiver<ShellEvent>` 向外抛出状态变更事件，并暴露线程安全的方法供 UI 层触发系统动作（切换焦点、转发托盘点击、执行菜单命令、调整屏幕工作区等）。
+2. **双模式与按需编译**
+   - **完全替换模式 (`ShellMode::Replace`)**：隐藏原生任务栏（主屏 `Shell_TrayWnd`、副屏 `Shell_SecondaryTrayWnd` 及 Win11 XAML 宿主组件），注册自定义 AppBar 保留区，接管系统托盘与菜单。
+   - **增强叠加模式 (`ShellMode::Enhance`)**：保留原生桌面与任务栏，仅挂载事件监听器与附加组件。
+   - **Feature Flags 按需引入**：支持 `taskbar`、`tray`、`menu`、`sys-status`、`desktop`、`env_guard` 独立或组合编译。
+3. **内存安全与熔断保护 (`ShellGuard`)**
+   - 所有 Win32 跨进程指针与裸句柄操作严格收敛在库内部，对外仅暴露纯 Rust 结构体与无符号句柄 ID。
+   - 内置 `Drop` 析构恢复、全局 `std::panic::set_hook` 熔断钩子、进程异常退出恢复，确保宿主程序 Panic 或退出时**瞬间恢复原生任务栏与桌面图标**，绝不让用户陷入“无桌面可用”的死锁状态。
+
+---
+
+## 二、 六大核心功能模块
+
+| 模块名称 | Feature Flag | 核心职责 | 关键底层技术路线 |
+| :--- | :--- | :--- | :--- |
+| **1. 任务栏与窗口管理** | `taskbar` | 隐藏原生任务栏、保留屏幕工作区、追踪运行中窗口与 DWM 预览 | • 隐藏 `Shell_TrayWnd`、`Shell_SecondaryTrayWnd` 及 Win11 XAML 承载窗口<br>• `SHAppBarMessage` 注册屏幕保留区（支持多屏与 DPI 缩放）<br>• `EnumWindows` + `SetWinEventHook` 追踪窗口状态，`DwmRegisterThumbnail` 提供 GPU 级缩略图预览 |
+| **2. 第三方系统托盘** | `tray` | 接管后台程序托盘图标、提取高清 RGBA8 图标、触发原生或自绘右键菜单 | • 抢占/代理 `Shell_TrayWnd` 接收 `WM_COPYDATA`，兼容解析 `NOTIFYICONDATAW` V1~V4 协议<br>• 启动时全局广播 `TaskbarCreated` 唤醒已运行软件重新注册图标<br>• `CopyIcon` + `GetDIBits` 将 `HICON` 实时光栅化为内存 RGBA8 字节流<br>• 转发左右键与坐标，配合 `AllowSetForegroundWindow` 确保微信/Electron 等自绘菜单正常弹出与失焦关闭 |
+| **3. 原生菜单数据化** | `menu` | 拦截系统经典右键菜单并提取结构化数据，供 Rust 重绘统一风格 | • `SetWinEventHook` 捕获 `#32768` 系统菜单弹出事件（`EVENT_SYSTEM_MENUPOPUPSTART`）<br>• 隐藏原生窗口后通过 `MN_GETHMENU` 递归读取 `HMENU`（文本、ID、禁用/勾选状态、子菜单）<br>• 遇到 `MFT_OWNERDRAW` 无法解析文本时自动取消隐藏，降级放行原生菜单 |
+| **4. 现代系统状态** | `sys-status` | 补齐隐藏原生任务栏后丢失的 WinRT/系统级状态指示器 | • 音量：CoreAudio (`IAudioEndpointVolume`)<br>• 网络：WinRT `NetworkInformation`<br>• 电池：`GetSystemPowerStatus`<br>• 输入法：`ImmGetContext` / `ImmGetConversionStatus` |
+| **5. 桌面层改造** | `desktop` | 支持动态壁纸挂载、自定义桌面图标显隐控制 | • 向 `Progman` 发送 `0x052C` 分离出 `WorkerW` 层，暴露句柄供外部挂载动态壁纸/Widgets<br>• 定位 `SHELLDLL_DefView` / `SysListView32` 控制原生桌面文件图标显隐 |
+| **6. 系统环境适配** | `env_guard` | 处理权限隔离、快捷键、全屏退避与系统休眠自愈 | • 权限放行：`ChangeWindowMessageFilterEx` 解决管理员权限软件托盘无法交互的问题<br>• 快捷键拦截：低级键盘钩子 `WH_KEYBOARD_LL` 拦截 Win 键，抛出自定义开始菜单事件<br>• 全屏退避：监听 `ABN_FULLSCREENAPP`，看视频/打游戏时通知 UI 自动隐藏任务栏<br>• 状态自愈：监听锁屏解锁（`WM_WTSSESSION_CHANGE`）与 `explorer.exe` 重启，自动重新接管 |
+
+---
+
+## 三、 快速开始
+
+```rust
+use win_desk_kit::prelude::*;
+
+fn main() -> ShellResult<()> {
+    // 1. 构建配置（默认 Enhance 安全预览模式，生产环境可切换为 ShellMode::Replace）
+    let config = ShellConfig::builder()
+        .mode(ShellMode::Enhance)
+        .appbar_edge(AppBarEdge::Bottom)
+        .appbar_thickness(48)
+        .intercept_win_key(false)
+        .build();
+
+    // 2. 启动无头外壳宿主（自动挂载 Panic 熔断保护器 ShellGuard）
+    let (host, events) = ShellHost::start(config)?;
+
+    // 3. 获取当前桌面活动窗口快照
+    #[cfg(feature = "taskbar")]
+    for win in host.list_windows()? {
+        println!("[Window] hwnd={:#x} title={}", win.hwnd, win.title);
+    }
+
+    // 4. 在 UI 线程或主循环中消费纯数据事件流
+    for event in events.iter().take(10) {
+        println!("收到桌面外壳事件: {:?}", event);
+    }
+
+    // host 离开作用域时，ShellGuard 自动恢复原生任务栏并释放所有钩子与 AppBar
+    Ok(())
+}
+```
+
+---
+
+## 四、 安全保护（Guard）
+
+| 场景 | 保护手段 | 验证情况 |
+| :--- | :--- | :--- |
+| 正常退出 / Drop | ShellGuard::drop 恢复任务栏、AppBar、桌面图标 | 已验证（Enhance） |
+| Rust panic | 全局 panic hook 先恢复再继续 panic | 单元测试仅覆盖调用不崩溃 |
+| Ctrl+C / 关闭控制台 / 注销 / 关机 | `SetConsoleCtrlHandler` | 已实现，未实测 |
+| 硬件异常（访问违规等） | `SetUnhandledExceptionFilter` | 已实现，未实测 |
+| 进程被强杀 / abort / 崩溃 | 独立看门狗进程 `win-desk-watchdog`（`cargo build` 随库产出） | 已验证：宿主被 Kill 后看门狗随即退出并执行恢复 |
+
+`ShellConfig.watchdog`：`Replace` 模式默认开启；找不到看门狗 exe 时 `ShellHost::start` 直接失败，而不是无保护地隐藏任务栏。
+看门狗 exe 默认在宿主 exe 同目录（或其上一级目录）查找，也可用 `.watchdog_path(..)` 指定。
+手动急救：`win-desk-watchdog.exe --restore`（无参数亦可）。
+
+---
+
+## 五、 菜单拦截的实测与已知限制
+
+- 复现脚本：`cargo build --all-targets --all-features` 后运行 `scripts/menu_test.ps1 -Mode normal|ownerdraw`
+  （跨进程：`headless_inspector --intercept-menu` + `menu_popper`）。
+- 已验证：跨进程读取菜单树（含子菜单、勾选、禁用、分隔线）；成功后约 10 ms 内取消原生菜单；
+  含 `MFT_OWNERDRAW` 项时原生菜单保持显示并发出 `PopupFallbackNative`；`PopupClosed` 总会发出。
+- 取消原生菜单使用向菜单所有者窗口发送 `WM_CANCELMODE`（`EndMenu` 只对本线程有效，跨进程无用）。
+- **限制**：被取消后目标程序会认为用户“取消了菜单”。`execute_menu_command` 通过 `WM_COMMAND` 回投，
+  只对按 `WM_COMMAND` 处理的程序有效；资源管理器等基于 `IContextMenu` 的 Shell 右键菜单需要另行处理，尚未实现。
+  因此 `intercept_native_menu` 保持默认关闭，建议只对白名单进程开启。
+
+---
+
+## 六、 桌面层 (desktop) 的实测结论
+
+测试环境：Windows 11 build 28000 (26H1)，与资源管理器同为 Medium 完整性级别。
+
+| 能力 | 结果 |
+| :--- | :--- |
+| 发送 `0x052C` 并定位 `Progman` / `SHELLDLL_DefView` / `WorkerW` | 可用。新布局下 `DefView` 与 `WorkerW` 都是 `Progman` 的子窗口 |
+| `SetParent` 到 `WorkerW` / `Progman`（含 `WS_CHILD`、`WS_EX_LAYERED`、DPI 感知等多种组合） | **全部 `ERROR_ACCESS_DENIED`**；在资源管理器启动的、不在测试 Job 内的进程里同样失败 |
+| 隐藏/显示桌面图标（`ShowWindow` / `SetWindowPos` / `WM_COMMAND 0x7402`） | **无效**，`SetWindowPos` 返回 `ERROR_ACCESS_DENIED` |
+| 隐藏原生任务栏 `Shell_TrayWnd` | 可用（作对照，说明不是通用的跨进程限制） |
+
+库的处理：
+- `attach_to_desktop_layer`：先尝试 `SetParent`，被拒时自动降级为“置底的工具窗口”（`DesktopAttachMode::BottomMost`）。
+- `set_native_desktop_icons_visible`：回读 `IsWindowVisible` 核验，系统没有真正改变状态时返回 `Err`，不再谎报成功。
+- 参考：Windows 11 24H2 起桌面窗口层级改变，见 [Lively 相关微软说明（经 StackOverflow 转述）](https://stackoverflow.com/questions/79818519/display-directly-on-screen-work-on-windows-10-not-on-windows-11)。
+
+---
+
+## 七、 多显示器 / DPI / 全屏（V0.3）的实测结论
+
+开发机只有一块 3840×2160、150% 缩放（144 DPI）的显示器，因此：
+
+| 能力 | 验证方式 | 结果 |
+| :--- | :--- | :--- |
+| 显示器枚举（物理像素、DPI、主屏、工作区） | 真机 | 通过 |
+| 每屏 AppBar 矩形计算（含负坐标副屏、混合 DPI、厚度钳制、互不重叠） | 纯函数单元测试（合成的双屏布局） | 通过 |
+| 显示器热插拔/DPI 变化后的重同步（`WM_DISPLAYCHANGE` / `WM_DPICHANGED`，防重入、防自触发） | 仅用模拟消息验证不崩溃、不产生多余事件 | **未经真实热插拔验证** |
+| 全屏退避（`FullscreenAppChanged`） | 真机：自建全屏窗口 → `true`，关闭 → `false` | 通过（几何检测：覆盖整屏且无标题栏） |
+| AppBar 注册 `ABM_NEW` | 真机 | **失败**：在 Windows 11 build 28000 上，连最小化的独立探针程序（`examples/abm_probe.rs`）也返回 `ERROR_ACCESS_DENIED` |
+
+AppBar 被拒绝时，库会为每块显示器发出 `TaskbarEvent::AppBarRegistrationFailed`；此时系统不会替你预留工作区，
+最大化窗口会盖住自绘任务栏，需要 UI 层自行处理。正因为 `ABN_FULLSCREENAPP` 只会发给已注册的 AppBar，
+全屏检测改用了不依赖 AppBar 的几何判断（`ABN_FULLSCREENAPP` 若到达则走同一套去重状态）。
+
+---
+
+## 八、 权限结论：需要管理员权限
+
+在 Windows 11 build 28000 上，以下能力在**非管理员**下全部被拒（`ERROR_ACCESS_DENIED`），**以管理员运行后全部成功**：
+AppBar 注册、`SetParent` 到桌面窗口、隐藏桌面图标。托盘右键转发也受益（蓝牙图标由无响应变为成功拦截到 12 项菜单）。
+可用 `win32_utils::is_process_elevated()` 检测；`Replace` 模式与 `desktop` 模块建议要求管理员权限（或后续用 `uiAccess` 清单替代）。
+为什么非提升的 Medium 进程（与资源管理器同级）会被拒，本项目没有查明。
+
+启动时若 `mode == Replace` 或 `enable_appbar` 且进程未提升，库会发出 `ShellEvent::Warning { code: WarningCode::NotElevated, .. }` 并**继续运行**
+（随后每块显示器还会收到 `AppBarRegistrationFailed`）。已实测：提升运行无警告且 AppBar 注册成功；经资源管理器以普通权限启动则收到上述两个事件。
+
+---
+
+## 九、 Win 键拦截的实测（`examples/winkey_test.rs`）
+
+用 `SendInput` 注入按键验证（注入按键同样会经过低级键盘钩子；未用物理键盘测试）：
+
+| 场景 | 期望 | 结果 |
+| :--- | :--- | :--- |
+| 基线：未启用钩子，单按 LWin | 开始菜单打开（证明检测方法有效） | 打开（前台为 `SearchHost.exe`） |
+| 启用钩子，单按 LWin | 收到 1 次 `WinKeyPressed`，开始菜单不打开 | 通过 |
+| 启用钩子，单按 RWin | 同上 | 通过 |
+| 启用钩子，Win+R | 无 `WinKeyPressed`，运行对话框正常打开 | 通过 |
+| 启用钩子，Win+Shift 后释放 | 无 `WinKeyPressed`，开始菜单不打开 | 通过 |
+
+机制：Win 键松开时若期间没有按过别的键，就注入一次未映射虚拟键 `0xFF` 的按下/抬起，让系统认为 Win 键已被“消费”，从而不弹开始菜单。
+
+---
+
+## 十、 Clash Verge（Tauri / `tray-icon`）无响应的根因：`Shell_NotifyIconGetRect`
+
+`tray-icon` 在收到托盘回调后先调 `Shell_NotifyIconGetRect` 取图标矩形，**取不到就直接 `return 0` 丢弃该次点击**
+（见 `tray-icon-0.28.0/src/platform_impl/windows/mod.rs` 的 `tray_proc`）。Replace 模式下 `Shell_TrayWnd` 是我们的窗口，
+以前不应答这个请求，所以 Clash 对任何转发都没有反应。
+
+线协议（对照真实 explorer 与被替换窗口的返回得出，见 `examples/getrect_probe.rs`）：`WM_COPYDATA`，`dwData == 3`，40 字节请求
+`[签名 0x34753423][消息码][cbSize=32][保留][hwnd u32][uID u32][GUID 16]`。**一次 API 调用发两个请求，应答都在 `LRESULT` 里：**
+
+| 消息码 | LRESULT |
+| :--- | :--- |
+| `1` | `x \| (y << 16)`：图标左上角（物理像素，16 位补码） |
+| `2` | `w \| (h << 16)`：图标宽高 |
+
+未注册的图标返回 0，API 随即失败。库现在会应答它；UI 层可用 `ShellHost::set_tray_icon_rect` 上报图标的真实屏幕位置，
+未上报时用主屏底部条带的近似位置。单元测试 `test_shell_notify_icon_get_rect_protocol` 覆盖了协议与负坐标打包。
+
+修复后实测（Replace 模式，`tray_click_test`）：Clash Verge 右键 → 拦截到 15 项菜单；蓝牙 12 项；Argus、火绒弹出各自窗口；
+扬声器是 explorer 内部图标（回调消息为 0），无法转发。
+
+## 十一、 iced 演示的点击交互（真实鼠标点击 + 截图核对）
+
+- 点击窗口按钮：前台窗口由演示自己切换为被点击的最小化窗口（`无标题 - Notepad`）。
+- 点击拦截菜单面板中的菜单项：`menu_popper cmd`（不用 `TPM_RETURNCMD`）收到 `WM_COMMAND id=1001`，
+  即 `execute_menu_command` 端到端可用（对按 `WM_COMMAND` 处理的程序）。
+
+---
+
+## 十二、 会话锁屏/解锁自愈的实测（`examples/session_test.rs`，真实锁屏 + 人工解锁）
+
+| 步骤 | 结果 |
+| :--- | :--- |
+| Replace 模式启动后，原生 `Shell_TrayWnd` 可见性 | false（已隐藏） |
+| 调用 `LockWorkStation` | 收到 `SessionStateChanged(Locked)` |
+| 模拟系统把任务栏重新显示 | 可见 = true |
+| 用户解锁 | 收到 `SessionStateChanged(Unlocked)`，1.5 秒后原生任务栏再次被隐藏（自愈成功） |
+
+顺带修掉两个只在 Replace 模式下才会暴露的缺陷：
+1. `set_native_taskbar_hidden` 与 `ShellGuard::emergency_restore` 以前用 `FindWindow("Shell_TrayWnd")`，会先命中**我们自己的同名宿主窗口**，
+   于是自愈时隐藏的是自己，真正的原生任务栏不受影响；panic/Ctrl+C 路径下恢复也会漏掉原生任务栏。现在改为枚举所有顶层窗口并跳过本进程自己的窗口。
+2. `ShellHost::shutdown()` 以前不恢复原生外壳（要等 `Drop`），现在在消息泵退出、宿主窗口销毁之后立即恢复。
+
+---
+
+## 十三、 explorer.exe 重启自愈的实测（`examples/explorer_restart_test.rs`）
+
+真实 `taskkill /F /IM explorer.exe`，Replace 模式运行中：
+
+| 观察 | 结果 |
+| :--- | :--- |
+| 本机 explorer 被杀后是否自动重启 | **没有**（8 秒内未重启，测试里手动 `explorer.exe` 启动；这是本机的情况，不是库的行为） |
+| 新 explorer 的 `Shell_TrayWnd` 出现后 | 最迟 1 秒内被周期检查重新隐藏（采样到 0 次可见；模拟模式实测 0.51 秒） |
+| `TaskbarCreated` 到达（约新任务栏出现后 1.5 秒） | 收到 `ExplorerRestartSelfHealed`；第三方托盘图标与系统扬声器图标重新向我们的窗口注册（6 → 7 个） |
+| 结束后 | 原生任务栏恢复可见 |
+
+改进：Replace 模式下消息泵的 1 秒定时器会检查原生任务栏是否又可见，可见就再隐藏，不必等 `TaskbarCreated` 广播。
+
+---
+
+## 十四、 Guard 各保护路径的实测（`examples/guard_crash_test.rs`）
+
+Replace 模式隐藏原生任务栏 2 秒后触发故障，进程死亡后检查原生任务栏是否可见：
+
+| 故障 | 退出码 | 无看门狗 | 有看门狗 |
+| :--- | :--- | :--- | :--- |
+| `panic!` | `0x65` | 已恢复 | — |
+| 空指针写入（访问违规） | `0xC0000005` | 已恢复（未处理异常过滤器） | 已恢复 |
+| `CTRL_BREAK_EVENT` | `0xC000013A` | 已恢复（控制台事件处理器） | — |
+| `std::process::abort()` | `0xC0000409` | **未恢复** | 已恢复 |
+
+结论：panic、硬件异常、控制台事件都由进程内路径恢复；`abort` / 快速失败（`0xC0000409`）和被强杀这类不执行任何用户代码的退出，只有看门狗能兜底。
+因此 `Replace` 模式默认启用看门狗是必要的，不是可选的优化。
+（`panic` 一项在展开时 `Drop` 也会恢复，所以它本身不能单独区分 panic hook 与 `Drop`；`av` 与 `ctrlbreak` 不展开，才真正证明了各自的处理器。）
+
+---
+
+## 十五、 完整回归测试记录（2026-12-12，Windows 11 build 28000，单显示器 3840×2160 @150%，管理员权限）
+
+| # | 步骤 | 结论 |
+| :--- | :--- | :--- |
+| 0 | 全特性组合编译（11 种 + 无特性）无警告；单元测试 14 个 | 通过（本机未安装 clippy，未检查） |
+| 1 | Enhance 冒烟：窗口列表、`WindowCreated` / `WindowActivated` / `WindowDestroyed`（含被强杀进程）、音量/电源/网络/输入法 | 通过 |
+| 2 | 菜单拦截：普通菜单（子菜单/勾选/禁用/分隔线、约 30 ms 内取消原生菜单、`PopupClosed`）与含自绘项的降级放行 | 通过 |
+| 3 | AppBar：工作区底边 2088 → 2016（-72px）并在退出后恢复；模拟 `WM_DISPLAYCHANGE` 无多余事件；全屏窗口 `true` / `false` | 通过 |
+| 4 | 桌面层：`WorkerW` 定位、隐藏/恢复桌面图标（回读核验）、`SetParent` 为 `Reparented` | 通过 |
+| 5 | Replace + 托盘：8 个图标（V1/V4）、Clash/蓝牙菜单拦截（15/12 项）、Argus/火绒弹窗 | 通过 |
+| 6 | Win 键：基线、LWin、RWin、Win+R、Win+Shift，且无遗留按下状态 | 通过 |
+| 7a | Guard 故障矩阵：panic / 访问违规 / Ctrl+Break（无看门狗均恢复）、abort（无看门狗不可恢复，有看门狗恢复） | 通过 |
+| 7b | **看门狗监督（新增）**：看门狗被杀 → 2 秒内自动重启并发 `WatchdogRestarted`；重启失败 → `WatchdogLost`；可执行文件恢复后再次自动拉起 | 通过 |
+| 8 | iced 演示端到端：自动右键蓝牙 → 菜单面板渲染；点 ✕ 关闭面板；点最小化窗口的按钮 → 窗口还原并成为前台 | 通过（截图 + 真实鼠标点击） |
+| 9a | 锁屏/解锁自愈（真实锁屏，人工解锁） | 通过 |
+| 9b | explorer 重启自愈（真实 `taskkill`） | 通过 |
+
+**未覆盖**：多显示器与真实 DPI/热插拔、`IContextMenu`（资源管理器右键菜单）、远程桌面会话事件、非 Windows 11 版本（Win10）、非管理员环境下 Replace/desktop 的完整表现。
+
+---
+
+## 十六、 补充测试记录（同日，管理员权限，除非注明）
+
+| 项目 | 方式 | 结果 |
+| :--- | :--- | :--- |
+| clippy（lib / bin / examples / tests，全特性） | `cargo clippy --all-features --all-targets` | 修复 5 处后 0 警告 |
+| serde 往返 | 单元测试（`serde_json` 作 dev-dependency）：配置（含 `PathBuf`）与 6 类事件 | 通过 |
+| 窗口操作 API | `examples/api_test.rs`，对 regedit 执行 minimize / activate / maximize / close；对已销毁窗口返回 `Err` | 全部通过 |
+| 音量设置 | 同上：改音量、静音开关、还原 | 通过 |
+| AppBar 四边与动态更新 | 同上：Top/Left/Right/Bottom 各预留 72px，`update_appbar` 厚度 48→80 DIP，shutdown 后还原 | 通过 |
+| DWM 缩略图 | `examples/thumb_test.rs`：注册、查询源尺寸、`visible=false` 隐藏、`Drop` 注销；整屏截图确认字符映射表的内容画在目标窗口里 | 通过 |
+| 托盘协议端到端 | `examples/tray_e2e_test.rs` + `tray_app.rs`（真实 `Shell_NotifyIconW`）：V1/V4 各一遍，左/右/双击/中键/悬停的回调解码、V4 坐标与图标 ID、V1 不发 `WM_CONTEXTMENU`、`NIM_MODIFY`、气泡、`TaskbarCreated` 重注册、`NIM_DELETE`、强杀后僵尸图标清理 | 全部通过 |
+| 真实分辨率切换 | `examples/display_change_test.rs`：3840×2160 → 2560×1440（DPI 随之 144→96）→ 还原 | `MonitorsChanged`、AppBar 重算、还原后矩形一致，全部通过 |
+| 菜单命令执行 | `examples/menu_exec_test.rs`：拦截蓝牙托盘菜单，`execute_menu_command` 执行“打开设置” | 设置窗口真的打开，通过 |
+| 非管理员（经资源管理器启动）| 同一批示例 | 见下 |
+
+### 非管理员的实际表现
+
+- 正常：窗口列表/事件、sys_status、托盘端到端（V1/V4 全通过）、普通菜单拦截、全屏检测、看门狗与 Guard。
+- 按设计降级：AppBar 注册失败（`AppBarRegistrationFailed` + `Warning(NotElevated)`）；隐藏桌面图标返回 `Err`；`SetParent` 降级为 `BottomMost`。
+- **Clash Verge 的托盘菜单读不到**：`MN_GETHMENU` 返回 `ERROR_ACCESS_DENIED`（管理员下成功，原因未查明；它与资源管理器同为 Medium 完整性）。
+  库现在会发出 `MenuEvent::PopupNotIntercepted { reason }`，原生菜单保持显示，而不是静默忽略。
+- 未能验证：非管理员下的 Win 键拦截——注入的按键连基线（不启用钩子时的开始菜单）都没生效，测试无结论。
+  已知 Windows 规则：未提升进程的低级键盘钩子收不到发往提升窗口的输入。
+
+### 未做 / 无法做
+
+- 多显示器与真实热插拔（只有一块屏）。
+- 资源管理器文件右键菜单（`IContextMenu`）：用脚本驱动资源管理器窗口不可靠（窗口未能成为前台、按键落到了别的程序），已放弃，**未验证**。
+  原理上这类菜单靠 `TPM_RETURNCMD` 返回命令，不会收到 `WM_COMMAND`，回投无效。
+- 纯 DPI 缩放比例切换（会修改系统持久设置）：仅通过分辨率切换间接覆盖了 DPI 变化路径。
+
+
+---
+
+## 附：文档整理时的两处修订
+
+- `ShellConfig` 的 `intercept_native_menu` 默认值由 `true` 改为 `false`：拦截成功会取消用户本来要看的原生菜单，不应是静默默认行为。
+  依赖旧默认值的示例（`tray_probe`）已改为显式开启；`menu_test.ps1` 的 normal / ownerdraw 回归在改动后重新通过。
+- 新增 `examples/quickstart.rs`（README 的最小示例，已实际运行）。
+
+## 附：发布准备时的修订
+
+- 删除从未被发出的 `ShellEvent::Desktop` 与 `ShellEvent::GuardRestored` 变体；`DesktopEvent` 保留，作为 `desktop` 模块函数的返回值。
+- 启用 `#![warn(missing_docs)]` 并补全文档（含事件变体字段）；各特性组合下 `cargo doc` 0 警告；修正了一处误入的韩文注释与已过时的 `Replace` 模式说明。
+- 移除未使用的 `bitflags` 依赖；补 `LICENSE-MIT` / `LICENSE-APACHE`（Apache 文本取自 cargo 注册表中的标准副本）。
+- 用 Rust 1.75 + MSRV 兼容锁文件对库（全部特性）执行 `cargo check` 通过，验证了 `rust-version = "1.75"`。
+
+## 附：代码审计
+
+全量代码审计发现 28 个问题（含 6 个 P1），修复与逐项真机验证见 [AUDIT.md](AUDIT.md)。
+

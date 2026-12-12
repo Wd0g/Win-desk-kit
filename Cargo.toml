@@ -1,0 +1,87 @@
+﻿[package]
+name = "win-desk-kit"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Windows 桌面外壳无头底层库：把任务栏、托盘、原生菜单与系统状态封装为纯数据事件流（仅在 Windows 11 上验证）"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["windows", "shell", "taskbar", "tray", "headless"]
+categories = ["os::windows-apis", "gui"]
+
+[features]
+default = ["taskbar", "tray", "menu", "env_guard"]
+full = ["taskbar", "tray", "menu", "sys-status", "desktop", "env_guard", "serde"]
+
+# 1. 任务栏与窗口管理（隐藏原生任务栏、SHAppBarMessage 保留区、EnumWindows + SetWinEventHook、DWM 缩略图）
+taskbar = []
+
+# 2. 第三方系统托盘（抢占/监听 WM_COPYDATA V1~V4、TaskbarCreated 广播、HICON -> RGBA8、自绘菜单焦点转发）
+tray = []
+
+# 3. 原生菜单数据化（SetWinEventHook 捕获 #32768、MN_GETHMENU 递归读取 HMENU、MFT_OWNERDRAW 自动降级）
+menu = []
+
+# 4. 现代系统状态（音量 CoreAudio、电池 Power、网络 Connectivity、输入法 IME）
+sys-status = [
+    "windows/Win32_Media_Audio",
+    "windows/Win32_Media_Audio_Endpoints",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_Com_StructuredStorage",
+    "windows/Win32_System_Variant",
+    "windows/Win32_System_Power",
+    "windows/Win32_UI_Input_Ime",
+    "windows/Networking_Connectivity",
+    "windows/Win32_Networking_NetworkListManager",
+]
+sys_status = ["sys-status"]
+
+# 5. 桌面层改造（Progman 0x052C WorkerW 分离、IShellWindows / IShellView 桌面图标控制）
+desktop = []
+
+# 6. 系统环境适配（ChangeWindowMessageFilterEx 权限放行、Win 键低级钩子、全屏退避、WTS 会话锁屏与 explorer 重启自愈）
+env_guard = [
+    "windows/Win32_System_RemoteDesktop",
+    "windows/Win32_UI_Input_KeyboardAndMouse",
+]
+env-guard = ["env_guard"]
+
+# 可选序列化支持（方便 Tauri / IPC 跨进程传输事件与快照）
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[dependencies.windows]
+version = "0.61.3"
+features = [
+    "Foundation",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+
