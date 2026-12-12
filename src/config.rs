@@ -106,6 +106,11 @@ pub struct ShellConfig {
     pub intercept_win_key: bool,
     /// 是否在程序退出或 Panic 时自动恢复原生任务栏与桌面状态（强烈建议保持 `true`）
     pub auto_restore_on_drop: bool,
+    /// 系统状态（音量/电源/网络/输入法）变化推送的采样周期（毫秒）；`0` 表示不推送（默认）。
+    ///
+    /// 需要 `sys-status` feature。非 0 时宿主会启动监视线程，启动时各发一次当前状态，之后只在变化时发
+    /// `ShellEvent::SysStatus`。实现是采样加差异检测，变化最多延迟一个周期，不是系统回调。
+    pub sys_status_poll_ms: u32,
     /// 是否启动独立看门狗进程（进程被强杀/崩溃时恢复原生任务栏）。`Replace` 模式强烈建议开启；
     /// 开启后若找不到看门狗可执行文件，`ShellHost::start` 会失败而不是静默降级。
     pub watchdog: bool,
@@ -127,6 +132,7 @@ impl Default for ShellConfig {
             auto_restore_on_drop: true,
             watchdog: false,
             watchdog_path: None,
+            sys_status_poll_ms: 0,
         }
     }
 }
@@ -151,6 +157,7 @@ impl ShellConfig {
             auto_restore_on_drop: true,
             watchdog: true,
             watchdog_path: None,
+            sys_status_poll_ms: 0,
         }
     }
 }
@@ -173,6 +180,15 @@ impl ShellConfigBuilder {
             self.config.broadcast_taskbar_created = true;
             self.config.watchdog = true;
         }
+        self
+    }
+
+    /// 推送系统状态变化（音量/电源/网络/输入法），`poll` 为采样周期（至少 100ms）；`Duration::ZERO` 关闭（默认）。
+    ///
+    /// 需要 `sys-status` feature。启动时各发一次当前状态，之后只在变化时发 `ShellEvent::SysStatus`。
+    /// 实现是采样加差异检测，变化最多延迟一个周期，不是系统回调。
+    pub fn push_sys_status(mut self, poll: std::time::Duration) -> Self {
+        self.config.sys_status_poll_ms = poll.as_millis().min(u32::MAX as u128) as u32;
         self
     }
 

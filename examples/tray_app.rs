@@ -1,4 +1,4 @@
-//! 测试用托盘程序：用真实的 `Shell_NotifyIconW` 注册图标，并把收到的回调消息解码后打印到 stdout。
+﻿//! 测试用托盘程序：用真实的 `Shell_NotifyIconW` 注册图标，并把收到的回调消息解码后打印到 stdout。
 //!
 //! 用法：`tray_app <v1|v4> <名称>`
 //! 行为时间线：注册 -> 1.5s 修改提示文字 -> 2.5s 弹气泡 -> 之后一直响应回调；
@@ -80,6 +80,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     WM_MOUSEMOVE => "WM_MOUSEMOVE".to_string(),
                     WM_CONTEXTMENU => "WM_CONTEXTMENU".to_string(),
                     e if e == WM_USER => "NIN_SELECT".to_string(),
+                    e if e == WM_USER + 1 => "NIN_KEYSELECT".to_string(),
+                    e if e == WM_USER + 2 => "NIN_BALLOONSHOW".to_string(),
+                    e if e == WM_USER + 3 => "NIN_BALLOONHIDE".to_string(),
+                    e if e == WM_USER + 4 => "NIN_BALLOONTIMEOUT".to_string(),
+                    e if e == WM_USER + 5 => "NIN_BALLOONUSERCLICK".to_string(),
+                    e if e == WM_USER + 6 => "NIN_POPUPOPEN".to_string(),
+                    e if e == WM_USER + 7 => "NIN_POPUPCLOSE".to_string(),
                     e => format!("{e:#x}"),
                 };
                 println!("CB event={name} id={id} x={x} y={y}");

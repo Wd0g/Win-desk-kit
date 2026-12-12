@@ -1,4 +1,4 @@
-//! 托盘协议端到端测试：我们的宿主（Replace 模式）+ 真实调用 Shell_NotifyIconW 的测试程序 `tray_app`。
+﻿//! 托盘协议端到端测试：我们的宿主（Replace 模式）+ 真实调用 Shell_NotifyIconW 的测试程序 `tray_app`。
 //! 对 v1 与 v4 各跑一遍。需要先构建所有示例（`cargo build --examples --all-features`）。
 
 use std::io::{BufRead, BufReader, Write};
@@ -142,6 +142,59 @@ fn run(version: &str, host: &ShellHost, rx: &Receiver<ShellEvent>) {
         has_ctx == (version == "v4"),
         format!("{:?}", lines.iter().filter(|l| l.starts_with("CB")).collect::<Vec<_>>()),
     );
+
+    // 通知类回调（审计后新增）：气泡的显示/隐藏/超时/点击对所有版本都发；
+    // PopupOpen/Close 仅 V4，KeySelect 仅 V3+；V1 图标上必须明确失败而不是假装发出
+    let notify_cases: [(TrayClickAction, &str, bool); 6] = [
+        (TrayClickAction::BalloonShow, "NIN_BALLOONSHOW", true),
+        (TrayClickAction::BalloonHide, "NIN_BALLOONHIDE", true),
+        (TrayClickAction::BalloonTimeout, "NIN_BALLOONTIMEOUT", true),
+        (TrayClickAction::BalloonUserClick, "NIN_BALLOONUSERCLICK", true),
+        (TrayClickAction::PopupOpen, "NIN_POPUPOPEN", version == "v4"),
+        (TrayClickAction::PopupClose, "NIN_POPUPCLOSE", version == "v4"),
+    ];
+    for (action, expect_name, supported) in notify_cases {
+        let _ = app.drain(100);
+        let r = host.click_tray_icon(&key, action, x, y);
+        let lines = app.drain(600);
+        let cb: Vec<&String> = lines.iter().filter(|l| l.starts_with("CB ")).collect();
+        if supported {
+            check(
+                &format!("{action:?} -> {expect_name}"),
+                r.is_ok() && cb.len() == 1 && cb[0].contains(&format!("event={expect_name}")) && cb[0].contains("id=7"),
+                format!("{r:?} {cb:?}"),
+            );
+        } else {
+            check(
+                &format!("{action:?} 在 {version} 图标上明确失败且不发消息"),
+                matches!(r, Err(ShellError::NotApplied(_))) && cb.is_empty(),
+                format!("{r:?} {cb:?}"),
+            );
+        }
+    }
+    {
+        let _ = app.drain(100);
+        let r = host.click_tray_icon(&key, TrayClickAction::KeySelect, x, y);
+        let lines = app.drain(600);
+        let cb: Vec<&String> = lines.iter().filter(|l| l.starts_with("CB ")).collect();
+        if version == "v4" {
+            check("KeySelect -> NIN_KEYSELECT（V4 带坐标与 ID）", r.is_ok() && cb.len() == 1 && cb[0].contains("event=NIN_KEYSELECT") && cb[0].contains("id=7"), format!("{r:?} {cb:?}"));
+        } else {
+            check("KeySelect 在 V1 图标上明确失败且不发消息", matches!(r, Err(ShellError::NotApplied(_))) && cb.is_empty(), format!("{r:?} {cb:?}"));
+        }
+    }
+    // 通知类动作不应移动鼠标光标（只有真正的点击才同步光标位置）
+    {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+        let mut before = POINT::default();
+        unsafe { let _ = GetCursorPos(&mut before); let _ = SetCursorPos(before.x, before.y); }
+        let _ = host.click_tray_icon(&key, TrayClickAction::BalloonUserClick, 5, 5);
+        let mut after = POINT::default();
+        unsafe { let _ = GetCursorPos(&mut after); }
+        check("气泡类动作不移动光标", before.x == after.x && before.y == after.y, format!("{:?} -> {:?}", (before.x, before.y), (after.x, after.y)));
+        let _ = app.drain(300);
+    }
 
     // NIM_MODIFY：提示文字变化
     app.cmd("modify");

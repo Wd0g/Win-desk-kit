@@ -135,6 +135,35 @@ pub fn foreground_fullscreen_monitor(monitors: &[MonitorInfo]) -> Option<usize> 
         .map(|m| m.id)
 }
 
+/// `SHQueryUserNotificationState` 的返回值是否表示"有全屏/演示类应用占用屏幕"（纯函数）。
+///
+/// `QUNS_BUSY`(2)：全屏应用；`QUNS_RUNNING_D3D_FULL_SCREEN`(3)：D3D 独占全屏（游戏）；
+/// `QUNS_PRESENTATION_MODE`(4)：演示模式。`QUNS_ACCEPTS_NOTIFICATIONS`(5)、`QUNS_QUIET_TIME`(6)、
+/// `QUNS_APP`(7，Win8+ 的应用占用) 都不是需要让位的全屏。
+pub fn quns_state_is_fullscreen(state: i32) -> bool {
+    matches!(state, 2..=4)
+}
+
+/// 向系统询问当前是否有全屏/演示类应用（`SHQueryUserNotificationState`）；查询失败时返回 `false`
+pub fn system_says_fullscreen() -> bool {
+    use windows::Win32::UI::Shell::SHQueryUserNotificationState;
+    unsafe { SHQueryUserNotificationState() }
+        .map(|s| quns_state_is_fullscreen(s.0))
+        .unwrap_or(false)
+}
+
+/// 前台窗口所在的显示器 ID
+pub fn foreground_monitor_id(monitors: &[MonitorInfo]) -> Option<usize> {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let id = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as usize;
+    monitors.iter().find(|m| m.id == id).map(|m| m.id)
+}
+
 /// 显示器列表差异（以 `id` 为键）：返回 `(新增, 消失, 保留)` 的 id 列表（纯函数）
 pub fn diff_monitor_ids(old: &[usize], new: &[usize]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let added = new.iter().copied().filter(|i| !old.contains(i)).collect();
@@ -204,6 +233,15 @@ mod tests {
         // 在副屏上的窗口不覆盖主屏
         assert!(!covers_monitor(LEFT_2K, PRIMARY));
         assert!(covers_monitor(LEFT_2K, LEFT_2K));
+    }
+
+    #[test]
+    fn quns_classification() {
+        // 1 = NOT_PRESENT, 2 = BUSY, 3 = D3D_FULL_SCREEN, 4 = PRESENTATION_MODE,
+        // 5 = ACCEPTS_NOTIFICATIONS, 6 = QUIET_TIME, 7 = APP
+        for (s, want) in [(0, false), (1, false), (2, true), (3, true), (4, true), (5, false), (6, false), (7, false), (99, false)] {
+            assert_eq!(quns_state_is_fullscreen(s), want, "state {s}");
+        }
     }
 
     #[test]

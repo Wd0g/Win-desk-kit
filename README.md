@@ -9,11 +9,12 @@
 
 - **无头（headless）**：库里没有任何绘制代码。状态变化通过 `std::sync::mpsc::Receiver<ShellEvent>` 抛出，动作通过 `ShellHost` 的方法触发。
 - **双模式**：`Enhance`（保留原生任务栏，只旁路监听）与 `Replace`（隐藏原生任务栏并接管托盘）。
-- **按需编译**：`taskbar` / `tray` / `menu` / `sys-status` / `desktop` / `env_guard` 六个 Cargo feature 独立开关。
+- **按需编译**：`taskbar` / `tray` / `menu` / `sys-status` / `desktop` / `apps` / `env_guard` 七个 Cargo feature 独立开关。
 - **不让用户陷入"没有桌面"**：panic、Ctrl+C、访问违规、`abort`、被强杀、锁屏解锁、explorer 重启，均有恢复路径（见 [Guard](#安全保护guard)）。
 
 配套的 [`demo/iced-shell`](demo/iced-shell/README.md) 用本库的事件流驱动了一个 iced 自绘任务栏：窗口列表、托盘图标、音量/网络/电源/输入法、时钟，
 右键托盘图标会把被拦截的原生菜单重绘成面板，有全屏应用时自动让位。
+（演示没有用到 `apps`、桌面图标、闪烁与推送这些后加的能力，它们由各自的示例与测试覆盖。）
 
 ## 目录
 
@@ -36,11 +37,14 @@
 | 任务栏与窗口 | `taskbar` | 隐藏/恢复原生任务栏（含副屏与 Win11 XAML 层）；`SHAppBarMessage` 预留工作区（逐显示器、DPI 自适应、热插拔重同步）；窗口枚举与 WinEvent 事件（创建/销毁/激活/标题/最小化）；窗口操作；DWM 实时缩略图 | ✅（AppBar 需管理员） |
 | 第三方托盘 | `tray` | 接管 `Shell_TrayWnd` 接收 `WM_COPYDATA`（V1~V4）；`HICON`→RGBA8；气泡通知；`TaskbarCreated` 广播与重注册；转发左/右/双击/中键/悬停（V1、V4 参数编码）；应答 `Shell_NotifyIconGetRect` | ✅ |
 | 原生菜单数据化 | `menu` | 捕获 `#32768` 弹出菜单，读出文本/ID/勾选/禁用/子菜单/图标，取消原生菜单交给你重绘；自绘菜单项自动降级放行；回投 `WM_COMMAND` 执行命令 | ✅（有限制） |
-| 系统状态 | `sys-status` | 音量（读/写/静音）、网络、电池/电源、输入法（IME） | ✅ |
-| 桌面层 | `desktop` | 分离 `WorkerW`；把窗口挂到桌面图标之下（失败自动降级为置底窗口）；隐藏/显示桌面图标 | ✅（需管理员） |
+| 系统状态 | `sys-status` | 音量（读/写/静音）、网络、电池/电源、输入法（IME，跨进程）；可选的**变化推送**（采样加差异检测） | ✅ |
+| 桌面层 | `desktop` | 分离 `WorkerW`；把窗口挂到桌面图标之下（失败自动降级为置底窗口）；隐藏/显示桌面图标；**读取桌面全部图标的名称与位置、移动图标**（`IFolderView2`） | ✅（挂载/显隐需管理员；图标读写不需要） |
+| 应用目录 | `apps` | 开始菜单所需的数据：枚举已安装应用（Win32 与 UWP，146 个实测）、取图标（RGBA8）、启动、搜索（前缀/单词/缩写/子串，不支持拼音） | ✅ |
 | 环境适配 | `env_guard` | UIPI 放行；Win 键拦截（单按触发、组合键放行）；全屏检测（几何判断）；锁屏/解锁与 explorer 重启自愈 | ✅ |
 
-`default = ["taskbar", "tray", "menu", "env_guard"]`，`full` 额外启用 `sys-status`、`desktop`、`serde`。
+`default = ["taskbar", "tray", "menu", "env_guard"]`，`full` 额外启用 `sys-status`、`desktop`、`apps`、`serde`。
+
+另外还有：窗口任务栏按钮**闪烁**事件（ShellHook）、托盘的气泡/悬浮提示/键盘激活回调、**睡眠唤醒自愈**、`SHQueryUserNotificationState` 全屏识别（见各模块说明）。
 
 ## 环境与权限（必读）
 
@@ -134,6 +138,7 @@ fn main() -> ShellResult<()> {
 | `.broadcast_taskbar_created(bool)` | 启动时广播 `TaskbarCreated` | `Replace` 下开 |
 | `.intercept_native_menu(bool)` | 拦截 `#32768` 菜单（**成功会取消用户本来要看的原生菜单**，见[菜单](#菜单-menu)） | 关（要重绘菜单时再开） |
 | `.intercept_win_key(bool)` | Win 键拦截 | 关 |
+| `.push_sys_status(Duration)` | 系统状态变化推送的采样周期（≥100ms；`ZERO` 关闭）。需要 `sys-status` | 关 |
 | `.watchdog(bool)` / `.watchdog_path(path)` | 看门狗进程 | `Replace` 下开 |
 
 ### 宿主：`ShellHost`
@@ -144,7 +149,7 @@ fn main() -> ShellResult<()> {
 | `shutdown()` / `Drop` | — | 停止消息泵并**立即恢复**原生外壳；只需 `&self`（可经 `Arc` 调用），可重复调用，之后可再 `start` |
 | `list_windows()`、`activate_window` / `minimize_window` / `maximize_window` / `close_window(hwnd)` | `taskbar` | 窗口快照（含 RGBA8 图标）与操作；对失效句柄返回 `Err` 而不是崩溃 |
 | `update_appbar(edge, thickness_dip)` | `taskbar` | 动态改变预留边与厚度 |
-| `list_tray_icons()`、`click_tray_icon(key, action, x, y)` | `tray` | 托盘快照；转发 `LeftClick`/`LeftDoubleClick`/`RightClick`/`MiddleClick`/`HoverMove` |
+| `list_tray_icons()`、`click_tray_icon(key, action, x, y)` | `tray` | 托盘快照；转发鼠标动作（`LeftClick`/`LeftDoubleClick`/`RightClick`/`MiddleClick`/`HoverMove`）和通知类动作（`BalloonShow`/`BalloonHide`/`BalloonTimeout`/`BalloonUserClick`、V4 的 `PopupOpen`/`PopupClose`、V3+ 的 `KeySelect`）；图标版本不支持该动作时返回 `NotApplied` |
 | `set_tray_icon_rect(key, rect)` | `tray` | 告诉库图标在屏幕上的矩形（应答 `Shell_NotifyIconGetRect`，见[托盘](#托盘-tray)） |
 | `broadcast_taskbar_created()` | `tray` | 手动广播，要求程序重新注册 |
 | `execute_menu_command(owner_hwnd, command_id)` | `menu` | 向菜单所有者回投 `WM_COMMAND`（`≥0xF000` 用 `WM_SYSCOMMAND`） |
@@ -153,16 +158,17 @@ fn main() -> ShellResult<()> {
 
 | 变体 | 内容 |
 | :--- | :--- |
-| `Taskbar(TaskbarEvent)` | `WindowCreated/Destroyed/Activated/TitleChanged/StateChanged`、`WorkAreaChanged{monitor_id, edge, allocated_rect}`、`AppBarRegistrationFailed`、`MonitorsChanged(Vec<MonitorInfo>)`、`NativeTaskbarVisibilityChanged` |
+| `Taskbar(TaskbarEvent)` | `WindowCreated/Destroyed/Activated/TitleChanged/StateChanged`、`WindowFlashing{hwnd, flashing}`、`WorkAreaChanged{monitor_id, edge, allocated_rect}`、`AppBarRegistrationFailed`、`MonitorsChanged(Vec<MonitorInfo>)`、`NativeTaskbarVisibilityChanged` |
 | `Tray(TrayEvent)` | `IconAdded/Modified/Removed`、`BalloonNotification`、`TaskbarCreatedBroadcasted` |
 | `Menu(MenuEvent)` | `PopupIntercepted(PopupMenuSnapshot)`、`PopupFallbackNative`（含自绘项，原生菜单保留）、`PopupNotIntercepted{reason}`（读不到，原生菜单保留）、`PopupClosed`（**只**对保持原生显示的那两类菜单发出；被拦截的菜单何时关闭由你决定） |
 | `SysStatus(SysStatusEvent)` | `VolumeChanged`、`PowerChanged`、`NetworkChanged`、`ImeStatusChanged`（按需用 `sys_status::query_*` 主动查询） |
-| `EnvGuard(EnvGuardEvent)` | `WinKeyPressed`、`FullscreenAppChanged{is_fullscreen, monitor_id}`、`SessionStateChanged`、`ExplorerRestartSelfHealed` |
+| `EnvGuard(EnvGuardEvent)` | `WinKeyPressed`、`FullscreenAppChanged{is_fullscreen, monitor_id}`、`SessionStateChanged`、`ExplorerRestartSelfHealed`、`SystemSuspending`、`SystemResumed` |
 | `Warning{code, message}` | `NotElevated`、`WatchdogRestarted`、`WatchdogLost`、`WatchdogSharesJob`（看门狗脱离不了宿主的 Job，见 Guard）、`HookInstallFailed`（Win 键钩子装不上） |
 
 > 所有事件枚举与 `ShellError` 都是 `#[non_exhaustive]`，`match` 时请保留 `_ => {}`。
 
-> `sys_status` 的四种事件目前**不会被宿主主动推送**，需要你定期调用 `sys_status::collect_all_sys_status()`（演示里每 5 秒一次）。
+> `sys_status` 的四种事件**默认不推送**：用 `.push_sys_status(Duration)` 开启（启动时各发一次当前状态，之后只在变化时发），或自己定期调用 `sys_status::collect_all_sys_status()`。
+> 推送是"采样 + 差异检测"，不是系统回调，变化最多延迟一个采样周期。
 
 ### 独立函数（不经过 `ShellHost`）
 
@@ -171,7 +177,8 @@ fn main() -> ShellResult<()> {
 | `monitor` | `enumerate_monitors()`、`dip_to_px`、`compute_appbar_rect`（纯函数，可脱离硬件测试） |
 | `taskbar` | `set_native_taskbar_hidden`、`enumerate_taskbar_windows`、`AppBarReservation`、`DwmThumbnailPreview::{register, query_source_size, update_viewport}`（`Drop` 自动注销） |
 | `sys_status` | `query_volume_status`、`set_master_volume(scalar, mute)`、`query_power_status`、`query_network_status`、`query_ime_status` / `query_ime_status_for(hwnd)`（跨进程，经目标线程的默认 IME 窗口查询）、`collect_all_sys_status` |
-| `desktop` | `ensure_worker_w_canvas`、`attach_to_desktop_layer`（返回 `Reparented` / `BottomMost`）、`resend_to_bottom`、`set_native_desktop_icons_visible`（回读核验，没真正改变就 `Err`） |
+| `desktop` | `ensure_worker_w_canvas`、`attach_to_desktop_layer`（返回 `Reparented` / `BottomMost`）、`resend_to_bottom`、`set_native_desktop_icons_visible`（回读核验，没真正改变就 `Err`）、`desktop_icon_layout()` / `desktop_icons()`（名称与位置、自动排列/网格对齐开关）、`move_desktop_icon(name, x, y)`（返回实际位置） |
+| `apps` | `list_apps()`、`app_icon(app_id, size)`、`launch_app(app_id)`、`search_apps(&apps, query, limit)`（纯函数） |
 | `guard` | `ShellGuard::{new, with_watchdog, emergency_restore, emergency_restore_all, watchdog_supervisor}` |
 | `win32_utils` | `is_process_elevated`、`rasterize_hicon_to_rgba` 等 |
 
@@ -196,6 +203,9 @@ fn main() -> ShellResult<()> {
 - **系统自带图标**（音量、网络等，回调消息为 0）无法转发——explorer 内部处理，没有可投递的回调。
 - 图标注册顺序每次启动不同；需要稳定顺序请自行排序。被强杀的程序留下的僵尸图标会在 `list_tray_icons()` 时剔除。
 
+- **气泡与悬浮提示回调**：explorer 显示气泡时会通知程序 `NIN_BALLOONSHOW`，用户点击时发 `NIN_BALLOONUSERCLICK`……Replace 模式下没人替我们发，所以由你的 UI 在画出/关闭气泡时调用 `click_tray_icon(key, BalloonShow / BalloonUserClick / …)`。
+  `PopupOpen`/`PopupClose`（V4 悬浮富提示）与 `KeySelect` 同理。这些动作**不会移动鼠标光标**；`BalloonUserClick` 与 `KeySelect` 会让出前台权限（程序常据此开窗口）。
+
 ### 菜单 (`menu`)
 
 - **只处理弹出式菜单**（右键菜单、托盘菜单、系统菜单）；程序菜单栏的下拉（Alt、点击"文件"）一律不碰，否则开启拦截后所有经典程序的菜单栏都会被取消。
@@ -206,17 +216,39 @@ fn main() -> ShellResult<()> {
 - `intercept_native_menu` **默认关闭**：拦截成功会取消用户本来要看的原生菜单，只应在你确实要重绘菜单时开启。
   开启后，收到 `PopupNotIntercepted` / `PopupFallbackNative` 请不要渲染你自己的菜单，因为原生菜单还在。
 
+### 桌面图标读写（`desktop`）
+
+- 经 `IShellWindows` → `IShellBrowser` → `IFolderView2` 取资源管理器**实时**的桌面视图，读到的与屏幕上看到的一致（含"此电脑""回收站"与公共桌面项目）。不需要管理员权限。
+- `move_desktop_icon` 返回系统**实际**放置的位置（开启"将图标与网格对齐"时会吸附）；开启"自动排列图标"时返回 `NotApplied`。它会修改用户桌面的真实布局（资源管理器会持久化），调用前请自己保存原位置。
+- 坐标是桌面列表视图的客户区像素。
+- 不能创建、删除、重命名图标，也不处理桌面右键菜单。
+
+### 应用目录（`apps`）
+
+- 数据源是 `shell:AppsFolder`（与系统开始菜单"所有应用"同源），同时包含传统程序和 UWP 应用；`app_id` 对 UWP 是 AUMID（含 `!`），对传统程序是 `{已知文件夹GUID}\相对路径`。
+- `list_apps()` 实测约 260 ms（146 个应用），不要放在 UI 帧循环里；结果可缓存。`app_icon` 取系统图标缓存里最接近尺寸的图标，没有专属图标的条目会得到通用文档图标。
+- `launch_app` 的 `Ok` 只表示 Shell 接受了请求，不保证窗口已出现。
+- **不包含**：固定项/最近使用（系统没有稳定的公开 API，需要自己持久化）、拼音搜索、跳转列表。
+
 ### 桌面 (`desktop`)
 
 Win11 24H2 起 `DefView` 与背景 `WorkerW` 都是 `Progman` 的子窗口，经典的"挂到 WorkerW"做法失效。
 本库在管理员下 `SetParent` 到 `Progman` 并把 Z 序放在 `DefView` 之下；被拒绝时自动降级为置底的工具窗口（Win+D 后需 `resend_to_bottom`）。
 参考：[Lively 相关微软说明（经 StackOverflow 转述）](https://stackoverflow.com/questions/79818519/display-directly-on-screen-work-on-windows-10-not-on-windows-11)。
 
+### 任务栏按钮闪烁
+
+`WindowFlashing{hwnd, flashing}` 来自 ShellHook（`RegisterShellHookWindow`）。**实测**闪烁期间系统交替发 `HSHELL_FLASH`（亮）和 `HSHELL_REDRAW`（灭），
+所以库把一次闪烁合并成一个 `flashing:true`，直到窗口被激活/销毁（立即发 `false`），或"灭"之后 1.5 秒内没有再亮（有 1.5~2.5 秒延迟）才发 `flashing:false`。
+
 ### 环境 (`env_guard`)
 
 - **Win 键**：低级键盘钩子，运行在**独立线程**上（与会做阻塞跨进程调用的消息泵分开，否则会拖慢全系统键盘输入，超时后还会被 Windows 静默摘除）；单按 Win 松开时注入一次未映射虚拟键 `0xFF` 以消费该次按下（不弹开始菜单）并发 `WinKeyPressed`；组合键（Win+R、Win+Shift…）原样放行。
   事件在**松开**时触发（为了区分单按与组合）。未提升进程的 LL 钩子收不到发往提升窗口的输入。
-- **全屏检测**：前台窗口完整覆盖显示器且没有标题栏（`WS_CAPTION`）即判定全屏，不依赖 AppBar（AppBar 被拒时 `ABN_FULLSCREENAPP` 收不到）。
+- **全屏检测**：几何判断（前台窗口完整覆盖显示器且没有标题栏）与 `SHQueryUserNotificationState`（系统对"忙/D3D 独占全屏/演示模式"的判断）取并集，不依赖 AppBar。
+  **注意**：Replace 模式下宿主窗口占用了 `Shell_TrayWnd`，而 `SHQueryUserNotificationState` 正是向它询问，所以此时它返回无效值，库只剩几何判断；独占全屏的游戏在 Replace 下是否命中**没有测过**。
+- **睡眠/唤醒**：`SystemSuspending` / `SystemResumed`。唤醒后立即并在约 3 秒后各重新同步一次显示器与 AppBar，Replace 下重新隐藏原生任务栏。
+  **真实的睡眠唤醒没有测**（无法在测试里让机器睡眠），测试用的是向宿主窗口投递真实的 `WM_POWERBROADCAST` 消息。
 - **自愈**：`WM_WTSSESSION_CHANGE`（解锁后重新隐藏）；`TaskbarCreated`（explorer 重启，发 `ExplorerRestartSelfHealed`）；
   另有 1 秒定时器，原生任务栏重新出现就再隐藏，缩短闪现。
 
@@ -251,7 +283,9 @@ Win11 24H2 起 `DefView` 与背景 `WorkerW` 都是 `Progman` 的子窗口，经
 - **非管理员下的 Win 键拦截未验证**（测试无结论）；未使用物理键盘测试，只用 `SendInput`。
 - 系统自带托盘图标（音量、网络）不可转发；Clash Verge 的托盘菜单在非管理员下读不到。
 - 窗口过滤、图标提取对 UWP/打包应用只做了有限验证。
-- `sys_status` 的状态需要主动轮询（宿主不推送）。
+- 输入法状态的读取是跨进程的（`WM_IME_CONTROL`），不同窗口读到不同的值；但**没有做成受控变化验证**：输入法会把程序设置的开关改回去，对字符映射表注入 Shift 也没能切换中英模式。没有读取输入语言/键盘布局（TSF）。
+- 网络状态没有 Wi-Fi 信号强度；系统状态变化推送是采样，不是系统回调。
+- 睡眠/唤醒、独占全屏游戏、桌面右键菜单、任务栏按钮进度/叠加图标（`ITaskbarList3`）、Toast 通知、虚拟桌面切换、托盘溢出区、AppBar 自动隐藏等**没有实现**，完整清单见 [docs/GAPS.md](docs/GAPS.md)。
 - 菜单面板里的子菜单在演示中被平铺显示，未测试子菜单项点击。
 
 ## 示例与演示
@@ -269,6 +303,11 @@ Win11 24H2 起 `DefView` 与背景 `WorkerW` 都是 `Progman` 的子窗口，经
 | `thumb_test` | DWM 缩略图 | — |
 | `tray_e2e_test` + `tray_app` | 用真实 `Shell_NotifyIconW` 的程序端到端验证托盘协议（V1/V4） | — |
 | `tray_click_test` / `menu_exec_test` | 对真实托盘图标转发右键、执行菜单命令 | — |
+| `sysstatus_push_test` | 系统状态变化推送：改音量/静音（会还原）、前台切换时的 IME | — |
+| `power_fullscreen_test [--enhance]` | 睡眠/唤醒自愈（模拟系统消息）、全屏检测与去重 | — |
+| `shellhook_test` | 任务栏按钮闪烁事件 | — |
+| `desktop_icons_test [--readonly]` | 读取桌面图标、**临时移动一个图标并还原**（先备份位置） | — |
+| `apps_test [--dump 目录]` | 枚举应用、取图标、启动字符映射表、搜索 | — |
 | `menu_popper` + `scripts/menu_test.ps1` | 跨进程菜单拦截（`normal` / `ownerdraw` / `cmd` / `menubar`：菜单栏下拉不应被拦截） | — |
 | `winkey_test` | 注入按键验证 Win 键拦截（会向前台窗口发按键） | 管理员 |
 | `session_test` | **真实锁屏**后自愈（需人工解锁） | — |
@@ -290,7 +329,7 @@ Win11 24H2 起 `DefView` 与背景 `WorkerW` 都是 `Progman` 的子窗口，经
 ## 测试
 
 ```powershell
-cargo test --all-features                       # 18 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何、serde 往返、单例……）
+cargo test --all-features                       # 22 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何、serde 往返、单例、变化检测、应用搜索、QUNS 分类……）
 cargo clippy --all-features --all-targets       # 0 警告
 cargo doc --all-features --no-deps              # 公开 API 已全部有文档（#![warn(missing_docs)]），各特性组合 0 警告
 ```
@@ -305,6 +344,8 @@ cargo doc --all-features --no-deps              # 公开 API 已全部有文档�
 | 托盘：8 个真实图标、V1/V4 端到端、`GetRect`、Clash/蓝牙/Argus/火绒 | ✅ |
 | 菜单：拦截、降级、命令执行（蓝牙"打开设置"） | ✅ |
 | 桌面层：WorkerW、`SetParent`、图标显隐 | ✅（管理员） |
+| 桌面图标读写、应用目录、系统状态推送、闪烁事件、托盘通知类回调 | ✅ |
+| 睡眠/唤醒（模拟消息）、全屏（`QUNS` 与几何） | ✅（真实睡眠、独占全屏游戏未测） |
 | Win 键 | ✅（管理员，注入按键） |
 | Guard 全路径、看门狗监督、锁屏自愈、explorer 重启自愈 | ✅ |
 | 非管理员完整跑一遍 | 按设计降级；Clash 菜单读不到 |
@@ -325,7 +366,8 @@ src/
   tray.rs           托盘协议解析、点击转发、GetRect 应答
   menu.rs           #32768 菜单读取与取消
   sys_status.rs     音量 / 电源 / 网络 / IME
-  desktop.rs        WorkerW、桌面图标、挂载窗口
+  desktop.rs        WorkerW、桌面图标显隐与读写、挂载窗口
+  apps.rs           应用目录（枚举/图标/启动/搜索）
   env_guard.rs      UIPI 放行、Win 键钩子、WTS 会话通知
   win32_utils.rs    句柄/字符串辅助、HICON 光栅化、权限检测
   bin/win-desk-watchdog.rs   看门狗进程

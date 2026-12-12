@@ -11,7 +11,7 @@ categories = ["os::windows-apis", "gui"]
 
 [features]
 default = ["taskbar", "tray", "menu", "env_guard"]
-full = ["taskbar", "tray", "menu", "sys-status", "desktop", "env_guard", "serde"]
+full = ["taskbar", "tray", "menu", "sys-status", "desktop", "apps", "env_guard", "serde"]
 
 # 1. 任务栏与窗口管理（隐藏原生任务栏、SHAppBarMessage 保留区、EnumWindows + SetWinEventHook、DWM 缩略图）
 taskbar = []
@@ -37,7 +37,8 @@ sys-status = [
 sys_status = ["sys-status"]
 
 # 5. 桌面层改造（Progman 0x052C WorkerW 分离、IShellWindows / IShellView 桌面图标控制）
-desktop = []
+desktop = ["windows/Win32_System_Com", "windows/Win32_System_Ole", "windows/Win32_System_Variant"]
+apps = ["windows/Win32_System_Com"]
 
 # 6. 系统环境适配（ChangeWindowMessageFilterEx 权限放行、Win 键低级钩子、全屏退避、WTS 会话锁屏与 explorer 重启自愈）
 env_guard = [

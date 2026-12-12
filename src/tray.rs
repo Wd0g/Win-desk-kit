@@ -1,4 +1,4 @@
-//! 模块 2：第三方系统托盘 (`tray`)
+﻿//! 模块 2：第三方系统托盘 (`tray`)
 //!
 //! 核心职责：
 //! 1. 接收并解析发往 `Shell_TrayWnd` 的 `WM_COPYDATA`（签名 `0x34753423`），兼容 V1~V4 协议与 32/64 位跨进程报文。
@@ -42,6 +42,20 @@ pub const SHELL_TRAY_MAGIC_SIGNATURE: u32 = 0x3475_3423;
 
 /// `NIN_SELECT` 常量 (`WM_USER + 0`)
 pub const NIN_SELECT: u32 = WM_USER;
+/// `NIN_KEYSELECT` (`NIN_SELECT | NINF_KEY`)
+pub const NIN_KEYSELECT: u32 = WM_USER + 1;
+/// `NIN_BALLOONSHOW`
+pub const NIN_BALLOONSHOW: u32 = WM_USER + 2;
+/// `NIN_BALLOONHIDE`
+pub const NIN_BALLOONHIDE: u32 = WM_USER + 3;
+/// `NIN_BALLOONTIMEOUT`
+pub const NIN_BALLOONTIMEOUT: u32 = WM_USER + 4;
+/// `NIN_BALLOONUSERCLICK`
+pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
+/// `NIN_POPUPOPEN`（仅 V4）
+pub const NIN_POPUPOPEN: u32 = WM_USER + 6;
+/// `NIN_POPUPCLOSE`（仅 V4）
+pub const NIN_POPUPCLOSE: u32 = WM_USER + 7;
 
 /// `shell32.dll` 跨进程（兼容 WOW64 32位与 64位）固定布局的 `NOTIFYICONDATAW` 报文体。
 ///
@@ -470,15 +484,36 @@ impl TrayRegistry {
             return Ok(());
         }
 
+        // 只有较新的回调协议才有的消息：图标版本不够时明确失败，而不是假装发出去了
+        let v4_only = matches!(action, TrayClickAction::PopupOpen | TrayClickAction::PopupClose);
+        let v3_plus = matches!(action, TrayClickAction::KeySelect);
+        let too_old = (v4_only && item.version != NotifyIconVersion::V4)
+            || (v3_plus && matches!(item.version, NotifyIconVersion::V1));
+        if too_old {
+            return Err(ShellError::NotApplied(format!(
+                "该图标使用 {:?} 回调协议，不支持 {action:?}",
+                item.version
+            )));
+        }
+        let is_pointer_click = matches!(
+            action,
+            TrayClickAction::LeftClick
+                | TrayClickAction::LeftDoubleClick
+                | TrayClickAction::RightClick
+                | TrayClickAction::MiddleClick
+        );
+
         unsafe {
             // 同步鼠标物理坐标，许多传统软件在收到托盘消息时会直接调用 GetCursorPos()
-            if action != TrayClickAction::HoverMove {
+            if is_pointer_click {
                 let _ = SetCursorPos(screen_x, screen_y);
             }
 
-            // 把前台权限让给目标进程（它弹菜单前会自己 SetForegroundWindow）。
+            // 把前台权限让给目标进程（它弹菜单/开窗口前会自己 SetForegroundWindow）。
             // 不替它把那个通常不可见的托盘窗口设为前台：那样会把焦点抢到看不见的窗口上。
-            if action != TrayClickAction::HoverMove {
+            if is_pointer_click
+                || matches!(action, TrayClickAction::BalloonUserClick | TrayClickAction::KeySelect)
+            {
                 let mut pid: u32 = item.process_id;
                 if pid == 0 {
                     GetWindowThreadProcessId(owner_hwnd, Some(&mut pid));
@@ -494,6 +529,18 @@ impl TrayRegistry {
                 TrayClickAction::RightClick => &[WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU],
                 TrayClickAction::MiddleClick => &[WM_MBUTTONDOWN, WM_MBUTTONUP],
                 TrayClickAction::HoverMove => &[WM_MOUSEMOVE],
+                TrayClickAction::KeySelect => &[NIN_KEYSELECT],
+                TrayClickAction::BalloonShow => &[NIN_BALLOONSHOW],
+                TrayClickAction::BalloonHide => &[NIN_BALLOONHIDE],
+                TrayClickAction::BalloonTimeout => &[NIN_BALLOONTIMEOUT],
+                TrayClickAction::BalloonUserClick => &[NIN_BALLOONUSERCLICK],
+                TrayClickAction::PopupOpen => &[NIN_POPUPOPEN],
+                TrayClickAction::PopupClose => &[NIN_POPUPCLOSE],
+                // 枚举是 non_exhaustive：未来新增的动作在这里显式拒绝，而不是静默什么都不做
+                #[allow(unreachable_patterns)]
+                _ => {
+                    return Err(ShellError::NotApplied(format!("暂不支持的托盘动作 {action:?}")));
+                }
             };
 
             for &mouse_msg in msg_sequence {

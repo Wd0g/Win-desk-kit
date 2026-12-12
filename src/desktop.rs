@@ -325,4 +325,207 @@ pub fn set_native_desktop_icons_visible(visible: bool) -> ShellResult<DesktopEve
     Ok(DesktopEvent::DesktopIconsVisibilityChanged { visible })
 }
 
+// ───────────────────────── 桌面图标的读取与定位（IFolderView2） ─────────────────────────
 
+/// 桌面上的一个图标
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DesktopIcon {
+    /// 显示名称（含扩展名与否取决于用户的资源管理器设置，例如"回收站"、"报告.docx"）
+    pub name: String,
+    /// 图标在桌面列表视图里的横坐标（桌面视图的客户区像素）
+    pub x: i32,
+    /// 纵坐标
+    pub y: i32,
+}
+
+/// 桌面图标的整体布局
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DesktopIconLayout {
+    /// 桌面是否开启了"自动排列图标"。开启时系统自己决定位置，[`move_desktop_icon`] 会失败
+    pub auto_arrange: bool,
+    /// 桌面是否开启了"将图标与网格对齐"。开启时设置的位置会被吸附到网格
+    pub snap_to_grid: bool,
+    /// 全部图标
+    pub icons: Vec<DesktopIcon>,
+}
+
+/// COM 单线程套间（STA）的 RAII 守卫。Shell 视图接口对线程模型敏感，优先用 STA；
+/// 线程已被初始化为别的模式（`RPC_E_CHANGED_MODE`）时沿用现有模式，且不反初始化。
+struct StaScope {
+    initialized: bool,
+}
+
+impl StaScope {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self { initialized: hr.is_ok() }
+    }
+}
+
+impl Drop for StaScope {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+/// 一个已取得的桌面视图，以及它枚举出的条目（子 PIDL）。`Drop` 时释放全部 PIDL。
+struct DesktopView {
+    view: windows::Win32::UI::Shell::IFolderView2,
+    folder: windows::Win32::UI::Shell::IShellFolder,
+    pidls: Vec<*mut windows::Win32::UI::Shell::Common::ITEMIDLIST>,
+    _com: StaScope,
+}
+
+impl Drop for DesktopView {
+    fn drop(&mut self) {
+        for p in self.pidls.drain(..) {
+            unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(p as *const _)) };
+        }
+    }
+}
+
+impl DesktopView {
+    /// 通过 `IShellWindows` 找到桌面的 `IShellBrowser`，取其活动视图的 `IFolderView2`，并枚举全部条目。
+    fn open() -> ShellResult<Self> {
+        use windows::Win32::System::Com::{CoCreateInstance, IServiceProvider, CLSCTX_ALL};
+        use windows::Win32::System::Variant::VARIANT;
+        use windows::Win32::UI::Shell::{
+            IFolderView2, IShellBrowser, IShellFolder, IShellWindows, ShellWindows, CSIDL_DESKTOP,
+            SID_STopLevelBrowser, SWC_DESKTOP, SWFO_NEEDDISPATCH, _SVGIO, 
+        };
+        use windows::core::Interface;
+        let com = StaScope::enter();
+        unsafe {
+            let shell_windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)
+                .map_err(|e| ShellError::from_win32("CoCreateInstance(ShellWindows)", e))?;
+            let loc = VARIANT::from(CSIDL_DESKTOP as i32);
+            let root = VARIANT::default();
+            let mut hwnd = 0i32;
+            let disp = shell_windows
+                .FindWindowSW(&loc, &root, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)
+                .map_err(|e| ShellError::from_win32("IShellWindows::FindWindowSW(桌面)", e))?;
+            let sp: IServiceProvider = disp
+                .cast()
+                .map_err(|e| ShellError::from_win32("QueryInterface(IServiceProvider)", e))?;
+            let browser: IShellBrowser = sp
+                .QueryService(&SID_STopLevelBrowser)
+                .map_err(|e| ShellError::from_win32("QueryService(STopLevelBrowser)", e))?;
+            let shell_view = browser
+                .QueryActiveShellView()
+                .map_err(|e| ShellError::from_win32("IShellBrowser::QueryActiveShellView", e))?;
+            let view: IFolderView2 = shell_view
+                .cast()
+                .map_err(|e| ShellError::from_win32("QueryInterface(IFolderView2)", e))?;
+            let folder: IShellFolder = view
+                .GetFolder()
+                .map_err(|e| ShellError::from_win32("IFolderView2::GetFolder", e))?;
+            let count = view
+                .ItemCount(_SVGIO(2)) // SVGIO_ALLVIEW
+                .map_err(|e| ShellError::from_win32("IFolderView2::ItemCount", e))?;
+            let mut out = Self { view, folder, pidls: Vec::with_capacity(count.max(0) as usize), _com: com };
+            for i in 0..count {
+                if let Ok(p) = out.view.Item(i) {
+                    if !p.is_null() {
+                        out.pidls.push(p);
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    fn name_of(&self, pidl: *mut windows::Win32::UI::Shell::Common::ITEMIDLIST) -> String {
+        use windows::Win32::UI::Shell::{Common::STRRET, StrRetToBufW, SHGDN_NORMAL};
+        unsafe {
+            let mut sr = STRRET::default();
+            if self.folder.GetDisplayNameOf(pidl, SHGDN_NORMAL, &mut sr).is_err() {
+                return String::new();
+            }
+            let mut buf = [0u16; 520];
+            if StrRetToBufW(&mut sr, Some(pidl as *const _), &mut buf).is_err() {
+                return String::new();
+            }
+            crate::win32_utils::from_wide_slice(&buf)
+        }
+    }
+
+    fn position_of(&self, pidl: *mut windows::Win32::UI::Shell::Common::ITEMIDLIST) -> Option<(i32, i32)> {
+        unsafe { self.view.GetItemPosition(pidl) }.ok().map(|p| (p.x, p.y))
+    }
+
+    fn flags(&self) -> (bool, bool) {
+        use windows::Win32::UI::Shell::{FWF_AUTOARRANGE, FWF_SNAPTOGRID};
+        let f = unsafe { self.view.GetCurrentFolderFlags() }.unwrap_or(0) as i32;
+        ((f & FWF_AUTOARRANGE.0) != 0, (f & FWF_SNAPTOGRID.0) != 0)
+    }
+
+    fn icons(&self) -> Vec<DesktopIcon> {
+        self.pidls
+            .iter()
+            .filter_map(|&p| {
+                let (x, y) = self.position_of(p)?;
+                Some(DesktopIcon { name: self.name_of(p), x, y })
+            })
+            .collect()
+    }
+}
+
+/// 读取桌面的图标布局：自动排列/网格对齐开关，以及每个图标的名称与位置。
+///
+/// 经 `IShellWindows` → `IShellBrowser` → `IFolderView2` 读取，读到的是资源管理器**实时**的桌面视图
+/// （与桌面实际显示一致，包含"此电脑""回收站"等系统图标和公共桌面上的项目）。只读，不改变任何状态。
+pub fn desktop_icon_layout() -> ShellResult<DesktopIconLayout> {
+    let v = DesktopView::open()?;
+    let (auto_arrange, snap_to_grid) = v.flags();
+    Ok(DesktopIconLayout { auto_arrange, snap_to_grid, icons: v.icons() })
+}
+
+/// 读取桌面全部图标（[`desktop_icon_layout`] 的简化版）
+pub fn desktop_icons() -> ShellResult<Vec<DesktopIcon>> {
+    Ok(desktop_icon_layout()?.icons)
+}
+
+/// 把名为 `name` 的桌面图标移动到 `(x, y)`，返回系统**实际**放置的位置（开启网格对齐时会被吸附，所以可能与参数不同）。
+///
+/// 失败情形：
+/// - 找不到该名称的图标 → [`ShellError::InvalidConfig`]；
+/// - 桌面开启了"自动排列图标" → [`ShellError::NotApplied`]（系统自己排列，不接受手动位置）；
+/// - 调用成功但位置没有变化（且目标位置与原位置不同）→ [`ShellError::NotApplied`]。
+///
+/// 这会修改用户桌面上图标的真实位置（并被资源管理器持久化），请自己保存原位置以便还原。
+pub fn move_desktop_icon(name: &str, x: i32, y: i32) -> ShellResult<DesktopIcon> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Shell::SVSI_POSITIONITEM;
+    let v = DesktopView::open()?;
+    let (auto_arrange, _) = v.flags();
+    if auto_arrange {
+        return Err(ShellError::NotApplied(
+            "桌面开启了\"自动排列图标\"，系统不接受手动位置".into(),
+        ));
+    }
+    let Some(&pidl) = v.pidls.iter().find(|&&p| v.name_of(p) == name) else {
+        return Err(ShellError::InvalidConfig(format!("桌面上没有名为 {name:?} 的图标")));
+    };
+    let before = v.position_of(pidl);
+    let pt = POINT { x, y };
+    let arr = [pidl as *const _];
+    unsafe {
+        v.view
+            .SelectAndPositionItems(1, arr.as_ptr(), Some(&pt), SVSI_POSITIONITEM.0 as u32)
+            .map_err(|e| ShellError::from_win32("IFolderView::SelectAndPositionItems", e))?;
+    }
+    let after = v
+        .position_of(pidl)
+        .ok_or_else(|| ShellError::NotApplied("移动后无法读回图标位置".into()))?;
+    if before == Some(after) && before != Some((x, y)) {
+        return Err(ShellError::NotApplied(format!(
+            "调用成功但图标位置没有变化（仍在 {after:?}）"
+        )));
+    }
+    Ok(DesktopIcon { name: name.to_string(), x: after.0, y: after.1 })
+}

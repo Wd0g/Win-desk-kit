@@ -138,22 +138,38 @@ pub struct TrayIconSnapshot {
     pub icon: Option<RgbaIcon>,
 }
 
-/// 托盘鼠标交互动作类型
+/// 要转发给托盘图标所属程序的动作（对应 `Shell_NotifyIcon` 回调消息）
+///
+/// 前五项是鼠标交互；其余是 explorer 本来会发的通知类消息，Replace 模式下没有人替我们发，需要 UI 层按需调用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[non_exhaustive]
 pub enum TrayClickAction {
-    /// 左键单击 (`WM_LBUTTONDOWN` + `WM_LBUTTONUP` / `NIN_SELECT`)
+    /// 左键单击（`WM_LBUTTONDOWN/UP`，V2+ 另附 `NIN_SELECT`）
     LeftClick,
-    /// 左键双击 (`WM_LBUTTONDBLCLK`)
+    /// 左键双击
     LeftDoubleClick,
-    /// 右键单击弹出菜单 (`WM_RBUTTONDOWN` + `WM_RBUTTONUP` + `WM_CONTEXTMENU`)
+    /// 右键单击（V2+ 另附 `WM_CONTEXTMENU`）
     RightClick,
-    /// 中键单击 (`WM_MBUTTONDOWN` + `WM_MBUTTONUP`)
+    /// 中键单击
     MiddleClick,
-    /// 鼠标悬停移动 (`WM_MOUSEMOVE`)
+    /// 鼠标悬停移动（`WM_MOUSEMOVE`）
     HoverMove,
+    /// 键盘选中图标（`NIN_KEYSELECT`）。仅 V3+ 图标支持，否则返回 `NotApplied`
+    KeySelect,
+    /// 气泡通知已显示（`NIN_BALLOONSHOW`）：你的 UI 把 `BalloonNotification` 画出来之后调用
+    BalloonShow,
+    /// 气泡通知被关闭（`NIN_BALLOONHIDE`）
+    BalloonHide,
+    /// 气泡通知超时消失（`NIN_BALLOONTIMEOUT`）
+    BalloonTimeout,
+    /// 用户点击了气泡通知（`NIN_BALLOONUSERCLICK`）：很多程序据此打开相关窗口
+    BalloonUserClick,
+    /// V4 富提示即将显示（`NIN_POPUPOPEN`，鼠标悬停时）。仅 V4 图标支持，否则返回 `NotApplied`
+    PopupOpen,
+    /// V4 富提示关闭（`NIN_POPUPCLOSE`）。仅 V4 图标支持，否则返回 `NotApplied`
+    PopupClose,
 }
-
 /// 原生菜单项状态与属性快照
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -222,6 +238,16 @@ pub enum TaskbarEvent {
     },
     /// 窗口状态或位置变更（最小化/最大化/恢复）
     WindowStateChanged(WindowSnapshot),
+    /// 窗口请求用户注意（`FlashWindowEx`，任务栏按钮闪烁）开始或结束。
+    ///
+    /// 来自系统的 ShellHook 通知：`HSHELL_FLASH` 表示开始闪烁；之后收到 `HSHELL_REDRAW`
+    /// 或该窗口被激活就认为闪烁结束（`REDRAW` 本身不区分原因，所以这是推断而非精确信号）。
+    WindowFlashing {
+        /// 窗口 `HWND`
+        hwnd: usize,
+        /// `true` 开始闪烁，`false` 结束
+        flashing: bool,
+    },
     /// AppBar 屏幕保留工作区变更。
     ///
     /// `Replace` 模式下不会真的注册 AppBar，这里报告的是被隐藏的原生任务栏腾出的条带。
@@ -412,6 +438,11 @@ pub enum EnvGuardEvent {
     SessionStateChanged(SessionState),
     /// 检测到 `explorer.exe` 重启并已完成外壳自愈重接管
     ExplorerRestartSelfHealed,
+    /// 系统即将睡眠/休眠（`PBT_APMSUSPEND`）
+    SystemSuspending,
+    /// 系统从睡眠/休眠恢复；库已立即重新同步显示器与 AppBar（`Replace` 下重新隐藏原生任务栏），
+    /// 并会在约 3 秒后再同步一次（唤醒后显示器与 explorer 往往还没就绪）
+    SystemResumed,
 }
 
 /// 非致命警告的类别（库会继续运行，但部分能力可能不可用）

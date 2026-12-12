@@ -90,6 +90,18 @@ const WM_KIT_UPDATE_APPBAR: u32 = WM_USER + 0x102;
 const APPBAR_CLASS: &str = "WinDeskKit_AppBarWnd";
 /// 定时清理失效窗口的计时器 ID
 const REAPER_TIMER_ID: usize = 0x4B01;
+/// 睡眠唤醒后的延后重同步计时器（显示器、explorer 往往在唤醒后几秒才就绪）
+const RESUME_TIMER_ID: usize = 0x4B02;
+/// `WM_POWERBROADCAST`
+const WM_POWERBROADCAST_MSG: u32 = 0x0218;
+/// 即将挂起（睡眠/休眠）
+const PBT_APMSUSPEND: usize = 0x0004;
+/// 从挂起恢复（用户触发）
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
+/// 从挂起恢复（系统自动唤醒，一定会收到）
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+/// 唤醒后多久做一次延后重同步
+const RESUME_RESYNC_DELAY_MS: u32 = 3000;
 
 /// WinEvent 常量定义
 const EVENT_SYSTEM_FOREGROUND_ID: u32 = 0x0003;
@@ -119,6 +131,8 @@ struct PumpSharedContext {
     /// 全屏状态：(最近一次上报值, ABN_FULLSCREENAPP 给出的显示器, 几何检测给出的显示器)
     #[cfg(feature = "taskbar")]
     fullscreen: Mutex<FullscreenState>,
+    /// 已收到唤醒通知、延后重同步计时器尚未到点
+    resume_pending: AtomicBool,
     /// 与 `ShellHost::running` 共享：为 false 表示 `shutdown()` 已发起，只有此时才处理关闭/退出消息
     running: Arc<AtomicBool>,
     /// 看门狗监督器（未启用看门狗时为 None）
@@ -128,6 +142,12 @@ struct PumpSharedContext {
     #[cfg(feature = "taskbar")]
     tracked_windows: Mutex<HashMap<usize, String>>,
     taskbar_created_msg: u32,
+    /// 已由 ShellHook 报告正在闪烁的窗口
+    #[cfg(feature = "taskbar")]
+    flashing: Mutex<HashMap<usize, FlashState>>,
+    /// 注册的 `SHELLHOOK` 窗口消息 ID（0 = 注册失败）
+    #[cfg(feature = "taskbar")]
+    shellhook_msg: u32,
     #[cfg(feature = "menu")]
     menu_state: Mutex<MenuState>,
 }
@@ -557,6 +577,27 @@ fn run_message_pump_thread(
         let tb_created_w = to_wide_null("TaskbarCreated");
         let taskbar_created_msg = RegisterWindowMessageW(PCWSTR(tb_created_w.as_ptr()));
 
+        // ShellHook：接收任务栏按钮闪烁（FlashWindowEx）等只有"外壳"才能收到的通知。
+        // 注册失败不致命，只是收不到 WindowFlashing。
+        #[cfg(feature = "taskbar")]
+        let shellhook_msg = {
+            let w = to_wide_null("SHELLHOOK");
+            let msg = RegisterWindowMessageW(PCWSTR(w.as_ptr()));
+            let reg = msg != 0 && windows::Win32::UI::WindowsAndMessaging::RegisterShellHookWindow(hwnd).as_bool();
+            if std::env::var_os("WDK_DEBUG_HOOK").is_some() {
+                eprintln!("[shellhook] SHELLHOOK msg id={msg:#x} registered={reg} hwnd={:#x}", hwnd_to_usize(hwnd));
+            }
+            if msg != 0 && !reg {
+                let _ = event_tx.send(ShellEvent::Warning {
+                    code: WarningCode::HookInstallFailed,
+                    message: "RegisterShellHookWindow 失败：收不到窗口闪烁通知".into(),
+                });
+                0
+            } else {
+                msg
+            }
+        };
+
         // 放行跨权限 UIPI 消息（允许管理员权限软件向本窗口发送 WM_COPYDATA）
         #[cfg(feature = "env_guard")]
         {
@@ -594,11 +635,16 @@ fn run_message_pump_thread(
             #[cfg(feature = "taskbar")]
             fullscreen: Mutex::new(FullscreenState::default()),
             running: Arc::clone(&running),
+            resume_pending: AtomicBool::new(false),
             watchdog,
             watchdog_lost_reported: AtomicBool::new(false),
             #[cfg(feature = "taskbar")]
             tracked_windows: Mutex::new(initial_tracked),
             taskbar_created_msg,
+            #[cfg(feature = "taskbar")]
+            flashing: Mutex::new(HashMap::new()),
+            #[cfg(feature = "taskbar")]
+            shellhook_msg,
             #[cfg(feature = "menu")]
             menu_state: Mutex::new(MenuState::default()),
         });
@@ -639,6 +685,26 @@ fn run_message_pump_thread(
                     let _ = event_tx.send(ShellEvent::Warning {
                         code: WarningCode::HookInstallFailed,
                         message: format!("Win 键拦截不可用：{e}"),
+                    });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        // 系统状态变化推送（可选）：随消息泵线程结束而 Drop
+        #[cfg(feature = "sys-status")]
+        let _sys_watcher = if config.sys_status_poll_ms > 0 {
+            match crate::sys_status::SysStatusWatcher::start(
+                event_tx.clone(),
+                std::time::Duration::from_millis(config.sys_status_poll_ms as u64),
+            ) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    let _ = event_tx.send(ShellEvent::Warning {
+                        code: WarningCode::HookInstallFailed,
+                        message: format!("系统状态推送不可用：{e}"),
                     });
                     None
                 }
@@ -712,6 +778,11 @@ fn run_message_pump_thread(
         }
         if !hook_object.0.is_null() {
             let _ = UnhookWinEvent(hook_object);
+        }
+
+        #[cfg(feature = "taskbar")]
+        if shellhook_msg != 0 {
+            let _ = windows::Win32::UI::WindowsAndMessaging::DeregisterShellHookWindow(hwnd);
         }
 
         #[cfg(feature = "env_guard")]
@@ -838,6 +909,41 @@ unsafe extern "system" fn host_wnd_proc(
                 sync_appbars(&ctx);
                 return LRESULT(0);
             }
+            WM_POWERBROADCAST_MSG => {
+                match wparam.0 {
+                    PBT_APMSUSPEND => {
+                        let _ = ctx
+                            .event_tx
+                            .send(ShellEvent::EnvGuard(EnvGuardEvent::SystemSuspending));
+                    }
+                    // 自动唤醒时系统会先后发 RESUMEAUTOMATIC 与（有用户输入时）RESUMESUSPEND，两者都当作唤醒，
+                    // 但同一次唤醒只处理一次：延后计时器未到点前重复到达的直接并入
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                        let first = !ctx.resume_pending.swap(true, Ordering::SeqCst);
+                        if first {
+                            let _ = ctx
+                                .event_tx
+                                .send(ShellEvent::EnvGuard(EnvGuardEvent::SystemResumed));
+                            // 立即做一次，再在几秒后做第二次（显示器/explorer 唤醒后往往还没就绪）
+                            resync_after_resume(&ctx, hwnd);
+                            unsafe {
+                                let _ = SetTimer(Some(hwnd), RESUME_TIMER_ID, RESUME_RESYNC_DELAY_MS, None);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                // 对 WM_POWERBROADCAST 返回 TRUE 表示同意（对挂起查询无意义，但这是约定的返回值）
+                return LRESULT(1);
+            }
+            WM_TIMER if wparam.0 == RESUME_TIMER_ID => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), RESUME_TIMER_ID);
+                }
+                ctx.resume_pending.store(false, Ordering::SeqCst);
+                resync_after_resume(&ctx, hwnd);
+                return LRESULT(0);
+            }
             #[cfg(feature = "env_guard")]
             WM_WTSSESSION_CHANGE_MSG => {
                 if let Some(state) = parse_wts_session_code(wparam.0) {
@@ -855,6 +961,8 @@ unsafe extern "system" fn host_wnd_proc(
                 return LRESULT(0);
             }
             WM_TIMER if wparam.0 == REAPER_TIMER_ID => {
+                #[cfg(feature = "taskbar")]
+                expire_flashing(&ctx);
                 // 看门狗监督：它死了就拉起来，拉不起来就警告（此后被强杀将无人兜底）
                 if let Some(w) = &ctx.watchdog {
                     match w.check() {
@@ -931,6 +1039,11 @@ unsafe extern "system" fn host_wnd_proc(
                         windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
                     }
                 }
+                return LRESULT(0);
+            }
+            #[cfg(feature = "taskbar")]
+            other if ctx.shellhook_msg != 0 && other == ctx.shellhook_msg => {
+                handle_shell_hook(&ctx, wparam.0, lparam.0 as usize);
                 return LRESULT(0);
             }
             other if ctx.taskbar_created_msg != 0 && other == ctx.taskbar_created_msg => {
@@ -1298,6 +1411,129 @@ fn sync_appbars(ctx: &PumpSharedContext) {
     }
 }
 
+/// `SHELLHOOK` 通知码
+#[cfg(feature = "taskbar")]
+mod hshell {
+    pub const WINDOWDESTROYED: usize = 2;
+    pub const WINDOWACTIVATED: usize = 4;
+    pub const REDRAW: usize = 6;
+    pub const HIGHBIT: usize = 0x8000;
+    /// 窗口请求注意（任务栏按钮闪烁）
+    pub const FLASH: usize = REDRAW | HIGHBIT;
+    /// 被"粗暴"激活（例如通过任务栏之外的途径抢到前台）
+    pub const RUDEAPPACTIVATED: usize = WINDOWACTIVATED | HIGHBIT;
+}
+
+/// 一个正在闪烁的窗口的状态
+#[cfg(feature = "taskbar")]
+struct FlashState {
+    /// 最近一次收到 `HSHELL_FLASH`（按钮"亮"）
+    last_flash: std::time::Instant,
+    /// 最近一次收到 `HSHELL_REDRAW`（按钮"灭"）之后，是否还没有等到下一次 `FLASH`
+    redraw_at: Option<std::time::Instant>,
+}
+
+/// `REDRAW` 之后多久还没有再来 `FLASH`，就认为闪烁已经结束。
+///
+/// 实测：闪烁期间系统按光标闪烁周期交替发 `HSHELL_FLASH`（亮）与 `HSHELL_REDRAW`（灭），
+/// 序列形如 `FLASH, REDRAW, FLASH, REDRAW…`，所以不能把单个 `REDRAW` 当作结束。
+/// 默认闪烁周期约 0.5 秒；取 1.5 秒留出余量，代价是结束通知有 1.5~2.5 秒延迟（计时器每秒检查一次）。
+/// 窗口被激活或销毁是确定信号，立即结束。
+#[cfg(feature = "taskbar")]
+const FLASH_END_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+/// 完全没有 `FLASH`/`REDRAW` 超过这么久也认为已结束（兜底）
+#[cfg(feature = "taskbar")]
+const FLASH_STALE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 处理 ShellHook 通知：`HSHELL_FLASH` -> `WindowFlashing{true}`（每次闪烁只发一次）；
+/// 结束时（见 [`FLASH_END_GRACE`]）发 `WindowFlashing{false}`
+#[cfg(feature = "taskbar")]
+fn handle_shell_hook(ctx: &PumpSharedContext, code: usize, hwnd_raw: usize) {
+    let hwnd = usize_to_hwnd(hwnd_raw);
+    if std::env::var_os("WDK_DEBUG_HOOK").is_some() {
+        eprintln!(
+            "[shellhook] code={code:#x} hwnd={hwnd_raw:#x} class={:?} eligible={}",
+            crate::win32_utils::get_window_class(hwnd),
+            is_taskbar_eligible_window(hwnd)
+        );
+    }
+    let now = std::time::Instant::now();
+    let Ok(mut map) = ctx.flashing.lock() else {
+        return;
+    };
+    let ended = match code {
+        hshell::FLASH => {
+            match map.get_mut(&hwnd_raw) {
+                Some(st) => {
+                    st.last_flash = now;
+                    st.redraw_at = None;
+                    return;
+                }
+                None => {
+                    if !is_taskbar_eligible_window(hwnd) {
+                        return;
+                    }
+                    map.insert(hwnd_raw, FlashState { last_flash: now, redraw_at: None });
+                }
+            }
+            drop(map);
+            let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
+                hwnd: hwnd_raw,
+                flashing: true,
+            }));
+            return;
+        }
+        hshell::REDRAW => {
+            if let Some(st) = map.get_mut(&hwnd_raw) {
+                st.redraw_at.get_or_insert(now);
+            }
+            return;
+        }
+        hshell::WINDOWACTIVATED | hshell::RUDEAPPACTIVATED => map.remove(&hwnd_raw).is_some(),
+        hshell::WINDOWDESTROYED => {
+            map.remove(&hwnd_raw);
+            false
+        }
+        _ => false,
+    };
+    drop(map);
+    if ended {
+        let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
+            hwnd: hwnd_raw,
+            flashing: false,
+        }));
+    }
+}
+
+/// 每秒由计时器调用：结束那些"灭"之后一直没有再亮、或长时间没有任何通知的闪烁
+#[cfg(feature = "taskbar")]
+fn expire_flashing(ctx: &PumpSharedContext) {
+    let now = std::time::Instant::now();
+    let expired: Vec<usize> = match ctx.flashing.lock() {
+        Ok(mut map) => {
+            let dead: Vec<usize> = map
+                .iter()
+                .filter(|(_, st)| {
+                    let after_redraw = st.redraw_at.is_some_and(|t| now.duration_since(t) >= FLASH_END_GRACE);
+                    let stale = now.duration_since(st.last_flash.max(st.redraw_at.unwrap_or(st.last_flash))) >= FLASH_STALE;
+                    after_redraw || stale
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for k in &dead {
+                map.remove(k);
+            }
+            dead
+        }
+        Err(_) => return,
+    };
+    for hwnd in expired {
+        let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
+            hwnd,
+            flashing: false,
+        }));
+    }
+}
 /// 按两个来源（`ABN_FULLSCREENAPP`、几何检测）的并集上报全屏状态，只在变化时发事件
 #[cfg(feature = "taskbar")]
 fn publish_fullscreen(ctx: &PumpSharedContext) {
@@ -1321,7 +1557,8 @@ fn publish_fullscreen(ctx: &PumpSharedContext) {
     let _ = ctx.event_tx.send(ShellEvent::EnvGuard(ev));
 }
 
-/// 几何检测前台是否有全屏应用（不依赖 AppBar 是否注册成功）
+/// 全屏检测：几何判断（覆盖整屏且无标题栏）与 `SHQueryUserNotificationState`（系统对"忙/D3D 全屏/演示模式"的判断，
+/// 能识别游戏的独占全屏）取并集。前者给出显示器；后者不带显示器信息，取前台窗口所在的显示器。
 #[cfg(feature = "taskbar")]
 fn check_fullscreen(ctx: &PumpSharedContext) {
     let monitors = match enumerate_monitors() {
@@ -1329,11 +1566,43 @@ fn check_fullscreen(ctx: &PumpSharedContext) {
         Err(_) => return,
     };
     let geometry = foreground_fullscreen_monitor(&monitors);
+    let system = if crate::monitor::system_says_fullscreen() {
+        crate::monitor::foreground_monitor_id(&monitors).or_else(|| monitors.first().map(|m| m.id))
+    } else {
+        None
+    };
     if let Ok(mut fs) = ctx.fullscreen.lock() {
-        fs.from_geometry = geometry;
+        fs.from_geometry = geometry.or(system);
     }
     publish_fullscreen(ctx);
 }
+
+/// 睡眠唤醒后的自愈：重新同步显示器与 AppBar，Replace 模式下重新隐藏原生任务栏
+#[cfg(feature = "taskbar")]
+fn resync_after_resume(ctx: &PumpSharedContext, hwnd: HWND) {
+    if ctx.config.mode == ShellMode::Replace {
+        let _ = set_native_taskbar_hidden(true);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    if let Ok(mut st) = ctx.appbar.lock() {
+        st.failed.clear(); // 唤醒后之前被拒的显示器可能已经恢复
+    }
+    sync_appbars(ctx);
+    check_fullscreen(ctx);
+}
+
+#[cfg(not(feature = "taskbar"))]
+fn resync_after_resume(_ctx: &PumpSharedContext, _hwnd: HWND) {}
 /// Replace 模式下，原生任务栏腾出的条带：显示器矩形与工作区在 `edge` 一侧的差值。
 /// 没有任何预留（差值为 0）时退化为按 DIP 厚度计算的条带（此时不会真正预留空间）。
 #[cfg(feature = "taskbar")]

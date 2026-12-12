@@ -296,3 +296,162 @@ pub fn collect_all_sys_status() -> Vec<SysStatusEvent> {
     list
 }
 
+/// 判断两次采样之间是否有**值得上报**的变化（纯函数，可脱离系统做单元测试）。
+///
+/// 忽略不影响显示的抖动：音量只比较整数百分比与静音；输入法不比较前台窗口句柄
+/// （切换前台窗口但输入法状态相同，不算变化）。`prev` 为 `None`（首次采样）一律算变化。
+pub fn status_changed(prev: Option<&SysStatusEvent>, now: &SysStatusEvent) -> bool {
+    use SysStatusEvent::*;
+    match (prev, now) {
+        (None, _) => true,
+        (Some(VolumeChanged { percent: a, is_muted: m1, .. }), VolumeChanged { percent: b, is_muted: m2, .. }) => {
+            a != b || m1 != m2
+        }
+        (
+            Some(PowerChanged { ac_online: a1, is_charging: c1, battery_percent: p1, battery_saver: s1 }),
+            PowerChanged { ac_online: a2, is_charging: c2, battery_percent: p2, battery_saver: s2 },
+        ) => a1 != a2 || c1 != c2 || p1 != p2 || s1 != s2,
+        (
+            Some(NetworkChanged { is_connected: c1, profile_name: n1, signal_bars: b1 }),
+            NetworkChanged { is_connected: c2, profile_name: n2, signal_bars: b2 },
+        ) => c1 != c2 || n1 != n2 || b1 != b2,
+        (
+            Some(ImeStatusChanged { is_open: o1, is_native_mode: n1, is_full_shape: f1, .. }),
+            ImeStatusChanged { is_open: o2, is_native_mode: n2, is_full_shape: f2, .. },
+        ) => o1 != o2 || n1 != n2 || f1 != f2,
+        // 变体不同（不应发生）或未来新增变体：保守地当作变化
+        _ => true,
+    }
+}
+
+/// 系统状态变化监视器：在独立线程里定期采样，只在**变化时**把 [`SysStatusEvent`] 发到事件通道。
+///
+/// 实现是"采样 + 差异检测"，不是系统回调（`IAudioEndpointVolumeCallback`、`WM_POWERBROADCAST`、
+/// `NetworkStatusChanged` 各有各的线程/窗口要求，且 IME 与前台窗口绑定没有统一的回调）。
+/// 代价是变化最多延迟一个采样周期；好处是四种状态走同一套路径，行为一致、容易测试。
+///
+/// 启动时会先各发一次当前状态；音量与输入法每个周期采样，电源与网络（较慢的系统调用）每 4 个周期一次。
+/// `Drop` 时停止线程。
+pub struct SysStatusWatcher {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SysStatusWatcher {
+    /// 启动监视线程。`interval` 会被限制在 100ms 以上。事件接收端关闭后线程自行退出。
+    pub fn start(
+        tx: std::sync::mpsc::Sender<crate::events::ShellEvent>,
+        interval: std::time::Duration,
+    ) -> ShellResult<Self> {
+        let interval = interval.max(std::time::Duration::from_millis(100));
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let join = std::thread::Builder::new()
+            .name("win-desk-kit-sysstatus".into())
+            .spawn(move || {
+                // 整个线程生命周期持有一次 COM 初始化（各查询函数内部的 ComScope 只是嵌套计数）
+                let _com = ComScope::enter();
+                let mut last: [Option<SysStatusEvent>; 4] = [None, None, None, None];
+                let mut tick: u64 = 0;
+                loop {
+                    let mut samples: Vec<(usize, Option<SysStatusEvent>)> = vec![
+                        (0, query_volume_status().ok()),
+                        (3, Some(query_ime_status())),
+                    ];
+                    if tick % 4 == 0 {
+                        samples.push((1, query_power_status().ok()));
+                        samples.push((2, query_network_status().ok()));
+                    }
+                    for (slot, sample) in samples {
+                        let Some(now) = sample else { continue };
+                        if status_changed(last[slot].as_ref(), &now) {
+                            last[slot] = Some(now.clone());
+                            if tx.send(crate::events::ShellEvent::SysStatus(now)).is_err() {
+                                return; // 接收端已关闭
+                            }
+                        } else {
+                            // 不上报，但保留最新的前台窗口句柄等无关字段不必更新
+                        }
+                    }
+                    tick += 1;
+                    match stop_rx.recv_timeout(interval) {
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        _ => return, // 收到停止信号或发送端已丢弃
+                    }
+                }
+            })
+            .map_err(|e| ShellError::MessagePumpError(format!("启动系统状态监视线程失败: {e}")))?;
+        Ok(Self {
+            stop: Some(stop_tx),
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for SysStatusWatcher {
+    fn drop(&mut self) {
+        drop(self.stop.take()); // 发送端丢弃 -> 线程的 recv_timeout 立刻返回
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SysStatusEvent::*;
+
+    fn vol(p: u8, m: bool, s: f32) -> SysStatusEvent {
+        VolumeChanged { level_scalar: s, percent: p, is_muted: m }
+    }
+
+    #[test]
+    fn change_detection_ignores_noise_and_catches_real_changes() {
+        // 首次采样一律上报
+        assert!(status_changed(None, &vol(50, false, 0.5)));
+        // 同一百分比、scalar 有微小抖动：不算变化
+        assert!(!status_changed(Some(&vol(50, false, 0.500)), &vol(50, false, 0.504)));
+        assert!(status_changed(Some(&vol(50, false, 0.5)), &vol(51, false, 0.51)));
+        assert!(status_changed(Some(&vol(50, false, 0.5)), &vol(50, true, 0.5)));
+
+        let ime = |hwnd, open, native| ImeStatusChanged {
+            foreground_hwnd: hwnd, is_open: open, is_native_mode: native, is_full_shape: false,
+        };
+        // 切换前台窗口但输入法状态相同：不算变化
+        assert!(!status_changed(Some(&ime(1, true, true)), &ime(2, true, true)));
+        assert!(status_changed(Some(&ime(1, true, true)), &ime(1, false, true)));
+        assert!(status_changed(Some(&ime(1, true, true)), &ime(1, true, false)));
+
+        let net = |c, n: Option<&str>| NetworkChanged { is_connected: c, profile_name: n.map(Into::into), signal_bars: None };
+        assert!(!status_changed(Some(&net(true, Some("Meta"))), &net(true, Some("Meta"))));
+        assert!(status_changed(Some(&net(true, Some("Meta"))), &net(false, None)));
+        assert!(status_changed(Some(&net(true, Some("A"))), &net(true, Some("B"))));
+
+        let pw = |ac, ch, p| PowerChanged { ac_online: ac, is_charging: ch, battery_percent: p, battery_saver: false };
+        assert!(!status_changed(Some(&pw(true, false, None)), &pw(true, false, None)));
+        assert!(status_changed(Some(&pw(true, false, Some(80))), &pw(true, false, Some(79))));
+        assert!(status_changed(Some(&pw(true, false, Some(80))), &pw(false, false, Some(80))));
+
+        // 变体不同：保守地当作变化
+        assert!(status_changed(Some(&vol(1, false, 0.01)), &net(true, None)));
+    }
+
+    #[test]
+    fn watcher_emits_initial_snapshot_then_stops_on_drop() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = SysStatusWatcher::start(tx, std::time::Duration::from_millis(100)).unwrap();
+        let first = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("初始状态应当立即上报");
+        assert!(matches!(first, crate::events::ShellEvent::SysStatus(_)));
+        // 稍等一轮，收集所有初始事件：四种状态各至多一条（可能因机器无音频设备等少于 4 条）
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let mut kinds = std::collections::HashSet::new();
+        kinds.insert(std::mem::discriminant(match &first { crate::events::ShellEvent::SysStatus(s) => s, _ => unreachable!() }));
+        while let Ok(crate::events::ShellEvent::SysStatus(s)) = rx.try_recv() {
+            kinds.insert(std::mem::discriminant(&s));
+        }
+        assert!(kinds.len() >= 2, "至少应收到 2 种状态的初始快照，实际 {}", kinds.len());
+        let t0 = std::time::Instant::now();
+        drop(w);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "Drop 应当立刻停止线程");
+    }
+}

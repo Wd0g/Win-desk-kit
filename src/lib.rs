@@ -1,4 +1,4 @@
-//! # win-desk-kit (Headless Shell Core)
+﻿//! # win-desk-kit (Headless Shell Core)
 //!
 //! **Windows 桌面重塑无头底层库** —— 纯数据驱动、无 UI 渲染耦合、兼容 Windows 10 至 Windows 11 最新版的 Rust 底层库。
 //!
@@ -14,7 +14,7 @@
 //!
 //! # Cargo features
 //!
-//! `taskbar`、`tray`、`menu`、`sys-status`、`desktop`、`env_guard`、`serde`；
+//! `taskbar`、`tray`、`menu`、`sys-status`、`desktop`、`apps`、`env_guard`、`serde`；
 //! 默认启用 `taskbar` / `tray` / `menu` / `env_guard`，`full` 启用全部。
 //!
 //! # 权限
@@ -48,6 +48,9 @@ pub mod sys_status;
 
 #[cfg(feature = "desktop")]
 pub mod desktop;
+
+#[cfg(feature = "apps")]
+pub mod apps;
 
 #[cfg(feature = "env_guard")]
 pub mod env_guard;
