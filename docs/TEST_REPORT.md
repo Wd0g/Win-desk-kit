@@ -347,3 +347,25 @@ Replace 模式隐藏原生任务栏 2 秒后触发故障，进程死亡后检查
 - 先抓包再实现：同一个客户端在实现前得到 `NEW ok=false` 与全部 `ret=0`；抓到的 64 字节真实报文被用作 `appbar_host` 单元测试的数据。
 - 回归：`tray_e2e_test` 52/52、`power_fullscreen_test` 12/12、`work_area_test` 29/29、`api_test` 16/16、iced 演示端到端，均通过。
 - 只用自己写的客户端验证；没有真正的第三方 AppBar 程序，没有 32 位调用方。
+
+## 附：真实第三方程序实测（Rainmeter 4.5.28、Windows 放大镜）
+
+**我事先的假设有一半是错的**：我以为 Rainmeter 会注册 AppBar，可以拿它测 AppBar 处理。实测刷新 Rainmeter 时宿主一条 `ABM_*` 消息都没收到：
+它的小组件是普通的桌面窗口（类 `RainmeterMeterWindow`），根本不用 AppBar 协议。所以它验证的是另一件事；真正注册 AppBar 的是放大镜。
+
+**Rainmeter（`examples/rainmeter_test.rs`，12/12）**：托盘接管（V1、图标光栅化）、拦截它的真实右键菜单（21 个顶层项，9 个带子菜单，6 条分隔线，
+文本是中文界面）、用**命令 ID**（4004「管理」）回投 `WM_COMMAND` 后 Rainmeter 真的弹出了「Rainmeter 管理器」窗口，随后用 `WM_CLOSE` 关闭；
+执行后托盘图标仍在、菜单可再次拦截且结构不变。绝不执行「退出」（4002）。
+
+这个测试第一版有一项失败，值得如实记录：我最初选「刷新全部」(4001) 作为命令，断言"皮肤窗口句柄全部重建"。`execute_menu_command` 返回了 `Ok`，
+但窗口句柄没有变——**这是我对 Rainmeter 刷新行为的假设错了**（刷新并不销毁重建窗口），不是库的问题，**但我当时没有办法证明刷新被执行了**。
+所以换成了效果明确可观测的「管理」。结论是「回投命令这条路径对 Rainmeter 有效」（有可见窗口证明），而不是"刷新被执行了"。
+
+**Windows 放大镜（停靠模式，真实的内置 AppBar 客户端）**：宿主在进程内以 Replace 运行，启动 `magnify.exe` 后按 Ctrl+Alt+D 切到停靠模式。
+- 宿主收到：`ABM_NEW` → `ABM_QUERYPOS`（请求整屏顶部）→ `ABM_SETPOS`（顶部 150px）→ 对四条边各发一次 `ABM_GETAUTOHIDEBAR` 与 `ABM_GETSTATE`；
+- 工作区变为 `(0,150,3840,2088)`：顶部被预留 150px，我们自己的底部 72px 保持不变；发出 `ExternalAppBarChanged{Top, Some(0,0,3840,150)}`；
+- 结束放大镜进程（**它没发 `ABM_REMOVE`**）后 ≤3 秒工作区还原，发出 `ExternalAppBarChanged{rect: None}`；
+- 结束后 `MagnificationMode` / `RunningState` 注册表与测试前一致。
+
+放大镜这条**没有做成可重复的示例**：触发停靠要向前台发 Ctrl+Alt+D 按键，我不愿意把一个往别人窗口里发按键的测试留在仓库里；这次是手动跑的，Ctrl+Alt+D 发出时放大镜刚启动并在前台。
+注册表里设 `MagnificationMode=3` 的做法我也试过，没有切到停靠，所以不能靠它自动化。

@@ -292,7 +292,7 @@ Replace 下宿主窗口占用了 `Shell_TrayWnd`，所有程序调用 `SHAppBarM
   `SHLockShared` 写回共享内存。
 
 **局限**：
-- **只用我自己写的客户端验证过**（`examples/appbar_client.rs`，走的是同一个 `SHAppBarMessage`）；**没有用真正的第三方程序（Rainmeter、侧栏）验证**。
+- **真实程序验证：Windows 自带的放大镜（停靠模式）**注册成功——它发的是 `ABM_NEW`→`QUERYPOS`→`SETPOS`→每条边的 `GETAUTOHIDEBAR`/`GETSTATE`，工作区顶部随之预留 150px，被强杀（没发 `ABM_REMOVE`）后 ≤3 秒清理。除此之外只用自己写的客户端（`examples/appbar_client.rs`，同一个 `SHAppBarMessage`）验证过。**没有验证过 Rainmeter 之外的第三方侧栏**；注意 **Rainmeter 本身不使用 AppBar 协议**（小组件是普通桌面窗口），不在这条覆盖范围内。
 - **32 位调用方**（WOW64）的报文更短、布局不同，目前不支持（返回 0）。
 - **DPI 不感知的 AppBar** 发来的是虚拟化坐标，没有换算。
 - 多显示器：逻辑按显示器分开，没有第二块屏做真机验证。
@@ -376,6 +376,7 @@ while let Some(ev) = events.next().await { /* ... */ }
 | `headless_inspector` | 实时打印窗口、系统状态与事件；`--replace` / `--appbar` / `--intercept-menu` / `--watchdog` / `--secs N`；`--restore` 急救 | — |
 | `api_test` | 窗口操作、音量、AppBar 四边与动态更新，逐项 PASS/FAIL | 管理员 |
 | `appbar_test` | AppBar 工作区、模拟显示器变化、全屏检测 | 管理员 |
+| `rainmeter_test` | 真实 Rainmeter：托盘接管、拦截它的真实右键菜单（21 项、9 个带子菜单）、回投命令「管理」确认它真的执行并关闭弹出的窗口（Rainmeter 没运行时跳过；绝不执行「退出」） | — |
 | `appbar_client` | 一个"第三方 AppBar"：真实 `SHAppBarMessage` 注册/查询/提交/注销并打印回调（可单独对着 explorer 运行做对照） | — |
 | `appbar_host_test` | Replace 下宿主处理第三方 AppBar：叠放、退让、回调、不注销就消失、全屏回调、与自动隐藏叠加、宿主崩溃还原（会临时切换自动隐藏） | — |
 | `work_area_test` | Replace 模式工作区：自动隐藏、不同边、他人占用、崩溃还原（**会临时切换任务栏自动隐藏设置**，结束时还原并校验） | — |

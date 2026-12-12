@@ -36,7 +36,7 @@
 | 虚拟桌面（其他桌面的窗口被当作 cloaked 过滤，无切换、无任务视图） | 没有 |
 | 托盘隐藏图标溢出区、`NIS_SHAREDICON` | 没有 |
 | 让**自绘条自己**自动隐藏（`ABM_SETAUTOHIDEBAR`）、`ABM_ACTIVATE` | 没有 |
-| 作为外壳**处理其他程序的 AppBar 注册**（`ABM_NEW/SETPOS` 等发给 `Shell_TrayWnd` 的消息） | **已做**（见下）。真实 `SHAppBarMessage` 客户端 39/39；**只用自己写的客户端验证过，没有用 Rainmeter、侧栏等真正的第三方程序**；32 位调用方、DPI 不感知的调用方不支持 |
+| 作为外壳**处理其他程序的 AppBar 注册**（`ABM_NEW/SETPOS` 等发给 `Shell_TrayWnd` 的消息） | **已做**（见下）。真实 `SHAppBarMessage` 客户端 39/39；**真实程序：Windows 自带放大镜（停靠模式）已验证**；没有验证过其他第三方侧栏（**Rainmeter 不使用 AppBar**）；32 位调用方、DPI 不感知的调用方不支持 |
 | 窗口操作：还原、跨显示器移动、置顶 | 没有 |
 | `async` 事件流 | **已做**：`EventStream`（std 实现，不依赖运行时；`futures` feature 下实现 `Stream`），真实 tokio 里 7/7 |
 | 主题/强调色/深色模式变化事件，Acrylic | 没有 |
@@ -54,7 +54,7 @@
 
 | 缺口 | 现在 | 验证 | 仍然缺的 |
 | :-- | :-- | :-- | :-- |
-| 其他 AppBar 程序在 Replace 下注册失败（消息发给了我们的宿主窗口却被忽略） | `ABM_NEW/REMOVE/QUERYPOS/SETPOS/GETTASKBARPOS/GETSTATE/…` | 真机，真实 `SHAppBarMessage`：右/下/上/左、同一边叠放、先来的收到 `ABN_POSCHANGED`、全屏时收到 `ABN_FULLSCREENAPP`、不注销就消失 ≤4 秒清理 | 真正的第三方程序；32 位调用方；DPI 不感知；多显示器 |
+| 其他 AppBar 程序在 Replace 下注册失败（消息发给了我们的宿主窗口却被忽略） | `ABM_NEW/REMOVE/QUERYPOS/SETPOS/GETTASKBARPOS/GETSTATE/…` | 真机，真实 `SHAppBarMessage`：右/下/上/左、同一边叠放、先来的收到 `ABN_POSCHANGED`、全屏时收到 `ABN_FULLSCREENAPP`、不注销就消失 ≤4 秒清理 | 放大镜之外的第三方侧栏；32 位调用方；DPI 不感知；多显示器 |
 | 第三方 AppBar 的预留与我们自己的预留叠加、崩溃后还原 | 并入"按边记录的改动" | 自动隐藏 + 底部第三方：132px，退出全部撤销；panic（无看门狗）与 abort（有看门狗）崩溃后都还原 | — |
 
 抓包得到的线协议见 `src/appbar_host.rs` 模块文档。改动前同一个客户端的输出是 `NEW ok=false`、`QUERYPOS/SETPOS ret=0` 且原样返回矩形，所以这些断言在改动前会失败。
