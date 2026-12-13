@@ -434,10 +434,17 @@ cargo doc --all-features --no-deps              # 公开 API 已全部有文档�
 [`tools/vm-agent`](tools/vm-agent/README.md) 是一个放在测试虚拟机里的提权代理（**不属于库**），比 `vmrun` 的来宾操作好用得多：同步返回输出与退出码、约 100 ms 一次调用、能截所有显示器。
 Win10 与多显示器的验证都是靠它做的；README 里也记录了用 VMware 配出两块虚拟显示器时踩过的坑。
 
+### 格式
+
+整个仓库按默认的 `rustfmt` 配置格式化（没有 `rustfmt.toml`）。提交前运行 `cargo fmt`；`tools/vm-agent` 与 `demo/iced-shell`
+是独立工程，要各自在目录里运行一次。CI 会用 `cargo fmt --check` 检查这三处。
+那次一次性的全量格式化提交已登记在 [`.git-blame-ignore-revs`](.git-blame-ignore-revs)，GitHub 的 blame 页面会自动跳过它；
+本地用 `git config blame.ignoreRevsFile .git-blame-ignore-revs` 启用。
+
 ### 持续集成
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 GitHub 的 Windows runner 上检查：clippy（`-D warnings`）、文档（`-D warnings`）、
-单元测试、默认 feature 下示例能编译、17 种 feature 组合、MSRV 1.75（只管库）、iced 演示工程。
+格式（`cargo fmt --check`）、单元测试、默认 feature 下示例能编译、17 种 feature 组合、MSRV 1.75（只管库）、iced 演示与 vm-agent 两个独立工程。
 **CI 绿灯只说明"能编译、静态检查通过、纯逻辑单元测试通过"**，不说明外壳行为正确——隐藏任务栏、托盘接管、AppBar、崩溃还原这些
 只能在真实桌面上用下面的示例验证，runner 做不了。
 

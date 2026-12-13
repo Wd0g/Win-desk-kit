@@ -34,10 +34,13 @@ jobs:
       - uses: actions/checkout@v7
       - name: 工具链
         run: |
-          rustup toolchain install stable --profile minimal --component clippy
+          rustup toolchain install stable --profile minimal --component clippy --component rustfmt
           rustup default stable
           rustc --version
           cargo --version
+          cargo fmt --version
+      - name: 格式（cargo fmt --check；本地先运行 cargo fmt）
+        run: cargo fmt --check
       - name: clippy（全部 feature，所有目标，警告即失败）
         run: cargo clippy --all-features --all-targets -- -D warnings
       - name: 文档（警告即失败，库要求 #![warn(missing_docs)]）
@@ -113,18 +116,27 @@ jobs:
       - name: cargo +1.75 check --lib --all-features
         run: cargo +1.75 check --lib --all-features
 
-  # iced 演示是独立工程（不在根工作区里），单独确认它仍然能编译
+  # iced 演示与 vm-agent 是独立工程（各有自己的工作区，不在根工作区里），单独确认它们仍然能编译、格式正确
   demo:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - name: 工具链
         run: |
-          rustup toolchain install stable --profile minimal --component clippy
+          rustup toolchain install stable --profile minimal --component clippy --component rustfmt
           rustup default stable
+      - name: 演示工程格式
+        working-directory: demo/iced-shell
+        run: cargo fmt --check
       - name: 演示工程编译
         working-directory: demo/iced-shell
         run: cargo build
       - name: 演示工程 clippy
         working-directory: demo/iced-shell
         run: cargo clippy -- -D warnings
+      - name: vm-agent 格式
+        working-directory: tools/vm-agent
+        run: cargo fmt --check
+      - name: vm-agent clippy（含编译）
+        working-directory: tools/vm-agent
+        run: cargo clippy --release -- -D warnings
