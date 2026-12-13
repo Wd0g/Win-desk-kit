@@ -38,6 +38,10 @@ fn primary() -> (ScreenRect, ScreenRect) {
     (m.rect, m.work_area)
 }
 
+fn primary_dpi() -> u32 {
+    enumerate_monitors().unwrap().into_iter().find(|m| m.is_primary).expect("primary monitor").dpi
+}
+
 fn work() -> ScreenRect {
     primary().1
 }
@@ -232,19 +236,45 @@ fn main() {
     let (mon, orig_work) = primary();
     let orig_state = taskbar_state();
     println!("初始：显示器 {mon:?}，工作区 {orig_work:?}，ABM_GETSTATE={orig_state}");
-    let bar = ScreenRect::new(mon.left, mon.bottom - 72, mon.right, mon.bottom); // 48 DIP @150% = 72 px
-    let reserved_bottom = ScreenRect::new(mon.left, mon.top, mon.right, mon.bottom - 72);
-    let reserved_top = ScreenRect::new(mon.left, mon.top + 72, mon.right, mon.bottom);
-    if orig_state != 0 || orig_work != reserved_bottom {
-        println!("前提不满足（需要：任务栏在底部、未自动隐藏、厚度 72px）——不做会改系统状态的测试");
+    // 两个不同的厚度：原生任务栏占用的（借用预留时用它），和我们自己预留时用的 48 DIP 换算后的像素。
+    // 在 150% DPI 的 Win11 上两者都是 72；在 100% DPI 的 Win10 上分别是 40 和 48，所以不能混用。
+    let native_px = mon.bottom - orig_work.bottom;
+    let ours_px = win_desk_kit::monitor::dip_to_px(48, primary_dpi());
+    let bar = ScreenRect::new(mon.left, mon.bottom - ours_px, mon.right, mon.bottom);
+    let reserved_bottom = ScreenRect::new(mon.left, mon.top, mon.right, mon.bottom - ours_px);
+    let reserved_top = ScreenRect::new(mon.left, mon.top + ours_px, mon.right, mon.bottom);
+    if orig_state != 0 || native_px <= 0 || orig_work != ScreenRect::new(mon.left, mon.top, mon.right, mon.bottom - native_px) {
+        println!("前提不满足（需要：任务栏在底部、未自动隐藏）——不做会改系统状态的测试");
         return;
     }
+    println!("原生任务栏 {native_px}px；我们自己预留时用 {ours_px}px（48 DIP）");
     let _ = std::fs::remove_dir_all(state_dir());
 
     // ═════════ A. 自动隐藏 + 自绘条在底部：原先不预留，现在要自己预留 ═════════
     println!("\n== A. 原生任务栏自动隐藏，自绘条在底部 ==");
     set_autohide(true);
     check("前提：自动隐藏后工作区变成整屏（没有预留）", work() == mon, format!("{:?}", work()));
+    // 校准平台行为（不涉及本库）：explorer 在原生任务栏窗口被隐藏再显示之后，还留不留着"没有注册 AppBar 的原始工作区预留"？
+    // 实测：Windows 11 留着；Windows 10 22H2 会丢掉。库 shutdown 时恢复原生任务栏，所以这决定了 shutdown 之后
+    // "别人的右侧 100px"还在不在——这是 explorer 的行为，不是库的撤销逻辑（那部分由单元测试
+    // `edits_diff_and_undo_only_touch_our_edges` 覆盖）。先测出来，再据此设定 E 的期望。
+    let keeps_foreign = {
+        let other = ScreenRect::new(mon.left, mon.top, mon.right - 100, mon.bottom);
+        let _ = set_work_area(other);
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = win_desk_kit::taskbar::set_native_taskbar_hidden(true);
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = win_desk_kit::taskbar::set_native_taskbar_hidden(false);
+        std::thread::sleep(Duration::from_millis(2000));
+        let kept = work() == other;
+        let _ = set_work_area(mon);
+        std::thread::sleep(Duration::from_millis(500));
+        kept
+    };
+    println!(
+        "平台行为（与本库无关）：原生任务栏隐藏再显示之后，explorer {}没有注册 AppBar 的右侧预留",
+        if keeps_foreign { "保留" } else { "丢弃" }
+    );
     // 启动前就已经最大化的窗口（用户最常见的状态）
     let app = KillOnDrop(std::process::Command::new("regedit.exe").spawn().expect("regedit"));
     std::thread::sleep(Duration::from_millis(2000));
@@ -305,9 +335,17 @@ fn main() {
 
         host.shutdown();
         // shutdown 只撤销我们那条底部边；右侧 100px 是别人的，必须留着
-        let want = ScreenRect::new(mon.left, mon.top, mon.right - 100, mon.bottom);
+        let want = if keeps_foreign { ScreenRect::new(mon.left, mon.top, mon.right - 100, mon.bottom) } else { mon };
         let (w, ok) = wait_work(want, 2000);
-        check("E. shutdown 只撤销我们的底部预留，别人的右侧 100px 保留", ok, format!("{w:?}"));
+        check(
+            if keeps_foreign {
+                "E. shutdown 只撤销我们的底部预留，别人的右侧 100px 保留"
+            } else {
+                "E. shutdown 撤销了我们的底部预留（本系统的 explorer 恢复任务栏时会丢掉没有注册 AppBar 的右侧预留，所以右侧 100px 随之消失，这是平台行为）"
+            },
+            ok,
+            format!("{w:?}"),
+        );
         // 清理模拟的"别人的预留"
         let _ = set_work_area(mon);
     }
@@ -330,7 +368,7 @@ fn main() {
     {
         let (host, rx) = ShellHost::start(replace_config(AppBarEdge::Top, true)).unwrap();
         let strip = strip_of(events_until(&rx, 3000, |e| matches!(e, ShellEvent::Taskbar(TaskbarEvent::WorkAreaChanged { .. }))));
-        check("条带是顶部 72px", strip == Some(ScreenRect::new(mon.left, mon.top, mon.right, mon.top + 72)), format!("{strip:?}"));
+        check(&format!("条带是顶部 {ours_px}px"), strip == Some(ScreenRect::new(mon.left, mon.top, mon.right, mon.top + ours_px)), format!("{strip:?}"));
         let (w, ok) = wait_work(reserved_top, 3000);
         check("顶部被预留，底部被原生任务栏隐藏后留下的死区已释放", ok, format!("{w:?}"));
         let n = distinct_values(3000);

@@ -382,3 +382,43 @@ Replace 模式隐藏原生任务栏 2 秒后触发故障，进程死亡后检查
 - **CI 本身没有在 GitHub 上跑过。** 本地做到的是：YAML 能解析，每个 job 的命令原样跑过且通过，MSRV job 在临时副本里完整重放。
   没法本地验证的：GitHub runner 上的环境差异（例如没有真实显示器、没有音频设备时 `lib.rs` 的单例测试会启动宿主窗口、
   `monitor` 的显示器枚举测试）。推送后第一次运行如果有红灯，以那次结果为准。
+
+## 附：Windows 10 22H2 虚拟机实测
+
+**环境**：VMware Workstation 26.0.1 里的 Windows 10 x64（22H2，build 19045.6456），单显示器 1684×1134 @100%，原生任务栏在底部 40px、未自动隐藏。
+通过 `vmrun`（VMware Tools 来宾操作）拷入示例、在 `dev` 账户的已登录桌面里运行并取回输出；需要管理员权限的测试用"最高权限、交互式"的临时计划任务启动
+（直接用 `vmrun` 启动得到的是 UAC 过滤后的令牌，`regedit` 会报 740 错误）。测试前虚拟机有快照；测试后删除了计划任务与来宾里的文件。
+
+| 测试 | 结果 |
+| :-- | :-- |
+| `api_test` | 16/16（窗口操作、音量、AppBar 四边与 `update_appbar`） |
+| `apps_test` / `async_test` / `sysstatus_push_test` / `ime_probe` / `shellhook_test` | 11 / 7 / 8 / 5 / 8，全过 |
+| `thumb_test` / `desktop_test` / `appbar_test` | 输出正常（缩略图 1→82 种颜色；WorkerW `Reparented`；工作区少 48px、全屏事件一进一出） |
+| `desktop_icons_test`（含写入模式） | 8/8，图标布局与测试前一致 |
+| `power_fullscreen_test`（Replace / `--enhance`） | 12/12、13/13（`--enhance` 里 `QUNS` 那条断言按下面的发现改成了跳过） |
+| `tray_e2e_test` | 52/52 |
+| `work_area_test` | 29/29（含平台校准，见下） |
+| `appbar_host_test` | 39/39，**包括宿主机上被跳过的 S7**（全屏时第三方 AppBar 收到 `ABN_FULLSCREENAPP`） |
+| 崩溃保护矩阵（panic / av / ctrlbreak / abort，有无看门狗） | 6/6 符合预期，`abort` 无看门狗残留（已知限制，`--restore` 后恢复） |
+| 看门狗监督（杀掉后重启、无法重启后 `WatchdogLost`） | 通过，与宿主机一致 |
+| `explorer_restart_test`（真的杀掉并重启 explorer） | 通过，收到 `ExplorerRestartSelfHealed` |
+| `display_change_test`（真实切到 2560×1440 再还原） | 7/7 |
+| `winkey_test` | 通过（单按 Win 被拦截；Win+R 不受影响） |
+| 菜单拦截（`menu_popper` 普通 / 自绘） | 拦截 1 次 / 降级放行 1 次，与宿主机一致 |
+| 真 AppBar 先向 explorer 注册、再启动 Replace 宿主 | 宿主运行期间和退出后预留都保持，AppBar 退出后工作区回到基线 |
+| Replace 的可视化确认 | 运行期间截图里底部没有任务栏；`Shell_TrayWnd` 的所有者从 explorer 变成宿主，结束后恢复 |
+
+**没有在 Win10 上跑的**：`session_test`（会锁屏，`vmrun` 没法输密码解锁）、`tray_click_test` / `menu_exec_test`（依赖宿主机上的 Clash、蓝牙图标）、`rainmeter_test`。
+
+### 在 Win10 上发现的问题与纠正
+
+1. **我先后给出了两个错误解释，第二个是被数据推翻的。** `power_fullscreen_test --enhance` 在 Win10 上失败：全屏期间 `QUNS` 返回 6，而测试期望 2~4。
+   我第一反应是"Win10 对全屏窗口返回 6（Win11 返回 2）"，据此改了测试和注释；重跑后发现**基线本来就是 6**，全屏期间不变——所以根本不是"全屏时返回 6"。
+   原因没有查明（注册表里没有 Toast/勿扰相关项）。正确的处理是：基线不是 5 时跳过这条断言并说明原因；库不改（把 6 当全屏会让用户开勿扰时误报）。
+2. **`work_area_test` 的 E 项在 Win10 上失败**：`shutdown` 后右侧 100px 也没了。不带本库做对照实验（只隐藏再显示 explorer 的任务栏窗口）：
+   **Win10 的 explorer 会丢弃没有注册 AppBar 的原始工作区预留**，Win11 不会。所以是平台行为，不是库的撤销逻辑出错。测试改成先校准平台行为再设期望。
+   **代价**：这一项在 Win10 上的断言变弱了，"只撤销自己那条边"在 Win10 上没有被真机直接验证（单元测试和 Win11 验证过）。
+3. **两个测试硬编码了 72px**（宿主机 150% DPI 下的值），虚拟机里原生任务栏 40px、我们自己的条 48px（48 DIP @100%）。改成区分"原生任务栏厚度"（借用预留时）和"自己预留的厚度"，宿主机上结果不变（29/29，37/37 + 1 项因前台锁跳过）。
+4. **`ctrlbreak` 用例会让我的运行器控制台停在"终止批处理操作吗(Y/N)?"**，之后的 `winkey_test` 把按键打到了这个卡住的控制台上，表现为超时。清掉后 14 秒跑完、结果与之前一致。这是测试运行器的副作用，不是库的问题。
+5. **我的 PowerShell 辅助脚本出过三次问题**：`ProcessStartInfo.ArgumentList` 在这个 PowerShell 里是 null，13 次调用在启动前就失败了；`dot-source` 被执行策略禁止；有一条命令因为文本里的字符被工具拒绝执行。都发生在测试运行器里，没有在来宾里留下任何东西。
+6. 清理后核对：任务栏设置的 `flags` 与停靠边没变；`StuckRects3` 里存的屏幕尺寸字段被 explorer 按当前分辨率重写了（旧值是 1024×768 时代的），所以**不是字节级一致**，但用户可见的设置没变。

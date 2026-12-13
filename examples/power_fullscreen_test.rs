@@ -1,4 +1,4 @@
-﻿//! 睡眠/唤醒自愈与全屏检测实测。
+//! 睡眠/唤醒自愈与全屏检测实测。
 //!
 //! - 唤醒：**无法在测试里真的让机器睡眠**，所以向宿主窗口投递真实的 `WM_POWERBROADCAST`（`PBT_APMSUSPEND` /
 //!   `PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`）模拟系统通知，核对宿主的反应（Replace 模式下把被强行显示的
@@ -196,7 +196,14 @@ fn main() -> ShellResult<()> {
         }
         let during = quns("无边框铺满屏幕的窗口");
         if enhance {
-            check("全屏窗口期间系统判定为全屏（QUNS ∈ 2..=4）", (2..=4).contains(&during), format!("state={during}"));
+            // `QUNS` 的基线应当是 5（接受通知）。基线不是 5 时（实测：Windows 10 22H2 虚拟机里基线就是 6 = QUIET_TIME，
+            // 且全屏窗口期间仍是 6，原因没有查明），系统给不出区分"是否全屏"的信号，这条断言没有意义，跳过并说明。
+            // 库本身不受影响：全屏检测以几何判断为主，`QUNS` 只是补充（见下面 FullscreenAppChanged 的断言）。
+            if base != 5 {
+                println!("[SKIP] 基线 QUNS={base}（不是 5），系统在此环境下无法通过 QUNS 区分全屏，跳过这条断言；几何判断仍然生效");
+            } else {
+                check("全屏窗口期间系统判定为全屏（QUNS ∈ 2..=4）", (2..=4).contains(&during), format!("state={during}"));
+            }
         }
         let evs = envs(&rx, 100);
         check(

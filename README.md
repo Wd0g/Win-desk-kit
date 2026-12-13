@@ -1,7 +1,8 @@
 ﻿# win-desk-kit — Windows 桌面外壳无头底层库
 
-> 状态：**实验性**（v0.3）。所有结论都来自在**一台**机器（Windows 11 build 28000 / 26H1，单显示器 3840×2160 @150%）上的实测，
-> 未在 Windows 10 或其他 Win11 版本上验证，详见 [已知限制](#已知限制)。
+> 状态：**实验性**（v0.3）。结论来自两个环境上的实测：**Windows 11** build 28000 / 26H1（物理机，单显示器 3840×2160 @150%），
+> 以及 **Windows 10 22H2** build 19045（VMware 虚拟机，单显示器 1684×1134 @100%）。
+> 其他 Windows 版本、物理的 Win10 机器、多显示器都未验证，详见 [已知限制](#已知限制)。
 
 `win-desk-kit` 是一个纯 Rust 库：它接管（或旁路监听）Windows 原生桌面外壳 `explorer.exe` 的视觉与交互部分，
 把底层的 Win32 / COM / WinRT 通信封装成**安全的 Rust 结构体与事件流**，让你可以用任意 UI 框架
@@ -49,7 +50,7 @@
 
 ## 环境与权限（必读）
 
-- **系统**：Windows 10 / 11。**仅在 Windows 11 build 28000 上验证过**。
+- **系统**：Windows 10 / 11（仅 64 位）。**只在 Windows 11 build 28000（物理机）和 Windows 10 22H2 build 19045（虚拟机）上验证过**，见下文与 [docs/TEST_REPORT.md](docs/TEST_REPORT.md)。
 - **工具链**：Rust 稳定版（开发用 1.100），依赖 `windows` crate 0.61。`rust-version = "1.75"` 已用 Rust 1.75 + 兼容的锁文件对库（全部特性）做过 `cargo check`（CI 里每次都会跑）；**示例、测试与演示工程不保证能在 1.75 上编译**。
 - **范围**：只支持 64 位 Windows。32 位系统、32 位进程（WOW64）调用方都不在范围内。
 - **管理员权限**：在已测系统上，以下能力在**非管理员**进程里会被系统拒绝（`ERROR_ACCESS_DENIED`），以管理员运行才成功：
@@ -354,7 +355,8 @@ while let Some(ev) = events.next().await { /* ... */ }
 
 ## 已知限制
 
-- 只在一台机器、一个 Windows 版本上验证；**Windows 10 与其他 Win11 版本未验证**。
+- 只在两个环境上验证（Win11 物理机、Win10 22H2 虚拟机，各一台）；**其他 Windows 版本、物理的 Win10 机器未验证**。虚拟机的显示适配器、DPI（100%）与物理机不同，结论不等于所有 Win10 机器。
+- **Windows 10 与 Windows 11 的已知差异**（实测）：explorer 在原生任务栏窗口被隐藏再显示后，Win10 会丢弃没有注册 AppBar 的原始工作区预留，Win11 不会；所以在 Win10 上 Replace 宿主 `shutdown` 恢复原生任务栏后，别的程序用 `SPI_SETWORKAREA` 直接设置的预留会随之消失（真正注册过 AppBar 的不受影响）。另外 `SHQueryUserNotificationState` 在测试用的 Win10 虚拟机里基线就是 6（QUIET_TIME）且不随全屏变化，原因没有查明；库的全屏检测以几何判断为主，所以不受影响。
 - 宿主运行在不允许脱离的 Job 里时，"被终端/IDE 杀进程树"这种退出无法自动恢复任务栏（会收到 `WatchdogSharesJob`）。
 - **多显示器、真实热插拔未验证**（只有一块屏）：几何计算有单元测试（合成的双屏布局，含负坐标与混合 DPI），分辨率/DPI 切换是真机测的，但"拔插第二块屏"没测。
 - **远程桌面等其他会话事件**未测；`SessionState::Logon/Logoff` 只有解析，没有实测。
@@ -444,7 +446,8 @@ cargo doc --all-features --no-deps              # 公开 API 已全部有文档�
 | Win 键 | ✅（管理员，注入按键） |
 | Guard 全路径、看门狗监督、锁屏自愈、explorer 重启自愈 | ✅ |
 | 非管理员完整跑一遍 | 按设计降级；Clash 菜单读不到 |
-| 多显示器真实热插拔、Win10、远程桌面、`IContextMenu`、非管理员 Win 键 | ❌ 未验证 |
+| **Windows 10 22H2（虚拟机）**：AppBar、Replace 隐藏/恢复、工作区、崩溃保护矩阵、看门狗监督、explorer 重启自愈、托盘 e2e、菜单拦截、Win 键、真实分辨率切换、桌面层、桌面图标读写、缩略图 | ✅（见 [TEST_REPORT](docs/TEST_REPORT.md) 的 Win10 一节） |
+| 多显示器真实热插拔、物理 Win10 机器、远程桌面、`IContextMenu`、非管理员 Win 键、Win10 上的锁屏自愈与真实托盘程序（Clash/蓝牙等） | ❌ 未验证 |
 
 ## 工程结构
 

@@ -195,12 +195,18 @@ fn main() {
     let (m, orig) = (mon.rect, mon.work_area);
     let orig_state = taskbar_state();
     println!("初始：显示器 {m:?}，工作区 {orig:?}，ABM_GETSTATE={orig_state}");
-    if orig_state != 0 || orig != sr(m.left, m.top, m.right, m.bottom - 72) {
-        println!("前提不满足（需要：任务栏在底部、未自动隐藏、厚度 72px）——不做会改系统状态的测试");
+    // 两个不同的厚度：原生任务栏占用的（借用预留时我们的条用它），和我们自己预留时用的 48 DIP 换算后的像素。
+    // 150% DPI 的 Win11 上两者都是 72；100% DPI 的 Win10 上分别是 40 和 48，所以不能混用。
+    let native_px = m.bottom - orig.bottom;
+    let ours_px = win_desk_kit::monitor::dip_to_px(48, mon.dpi);
+    if orig_state != 0 || native_px <= 0 || orig != sr(m.left, m.top, m.right, m.bottom - native_px) {
+        println!("前提不满足（需要：任务栏在底部、未自动隐藏）——不做会改系统状态的测试");
         return;
     }
+    println!("原生任务栏 {native_px}px；我们自己预留时用 {ours_px}px（48 DIP）");
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("win-desk-kit"));
-    let bar_top = m.bottom - 72; // 我们自己的任务栏条（借用原生预留）的上沿 = 2088
+    let bar_top = m.bottom - native_px; // 我们自己的任务栏条（借用原生预留）的上沿
+    let ours_top = m.bottom - ours_px; // 原生任务栏自动隐藏、我们自己预留时的上沿
 
     // ═════════ S1. 右侧 100px、S2. 对照、S7. 回调 ═════════
     println!("\n== S1. 一个第三方 AppBar 注册在右侧 ==");
@@ -248,7 +254,7 @@ fn main() {
         let sp = b.wait_line("SETPOS", 5000).unwrap_or_default();
         check("矩形在我们的条上方（bottom 贴着 2088）", rc_of(&sp, "out") == Some(sr(m.left, bar_top - 60, m.right, bar_top)), sp.clone());
         let (w, ok) = wait_work(sr(m.left, m.top, m.right, bar_top - 60), 3000);
-        check("工作区底部预留到 132px（72 + 60）", ok, format!("{w:?}"));
+        check(&format!("工作区底部预留到 {}px（{native_px} + 60）", native_px + 60), ok, format!("{w:?}"));
         let _ = b.finish();
         let (w, ok) = wait_work(orig, 3000);
         check("注销后还原", ok, format!("{w:?}"));
@@ -367,16 +373,16 @@ fn main() {
     check("前提：自动隐藏后工作区为整屏", work() == m, format!("{:?}", work()));
     {
         let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
-        let (w, ok) = wait_work(sr(m.left, m.top, m.right, bar_top), 3000);
-        check("我们自己预留了底部 72px", ok, format!("{w:?}"));
+        let (w, ok) = wait_work(sr(m.left, m.top, m.right, ours_top), 3000);
+        check(&format!("我们自己预留了底部 {ours_px}px"), ok, format!("{w:?}"));
         let mut b = Client::spawn(&["--edge", "bottom", "--size", "60", "--secs", "3", "--label", "B"]);
         let sp = b.wait_line("SETPOS", 5000).unwrap_or_default();
-        check("第三方底部 AppBar 叠在我们的条上方", rc_of(&sp, "out") == Some(sr(m.left, bar_top - 60, m.right, bar_top)), sp.clone());
-        let (w, ok) = wait_work(sr(m.left, m.top, m.right, bar_top - 60), 3000);
-        check("工作区底部 132px，且稳定（不拉锯）", ok, format!("{w:?}"));
+        check("第三方底部 AppBar 叠在我们的条上方", rc_of(&sp, "out") == Some(sr(m.left, ours_top - 60, m.right, ours_top)), sp.clone());
+        let (w, ok) = wait_work(sr(m.left, m.top, m.right, ours_top - 60), 3000);
+        check(&format!("工作区底部 {}px，且稳定（不拉锯）", ours_px + 60), ok, format!("{w:?}"));
         let _ = b.finish();
-        let (w, ok) = wait_work(sr(m.left, m.top, m.right, bar_top), 4000);
-        check("第三方注销后回到只有我们的 72px", ok, format!("{w:?}"));
+        let (w, ok) = wait_work(sr(m.left, m.top, m.right, ours_top), 4000);
+        check(&format!("第三方注销后回到只有我们的 {ours_px}px"), ok, format!("{w:?}"));
         host.shutdown();
     }
     let (w, ok) = wait_work(m, 3000);
