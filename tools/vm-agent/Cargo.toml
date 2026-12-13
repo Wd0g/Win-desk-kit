@@ -1,0 +1,22 @@
+[package]
+name = "vm-agent"
+version = "0.1.0"
+edition = "2021"
+description = "测试用的来宾内代理：在已登录的、提权的桌面会话里执行命令、传文件、截屏。不属于 win-desk-kit 库本身"
+publish = false
+
+# 独立工作区：不属于库的依赖树，也不会被打进库的发布包
+[workspace]
+
+[dependencies]
+windows = { version = "0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

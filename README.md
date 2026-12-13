@@ -2,7 +2,8 @@
 
 > 状态：**实验性**（v0.3）。结论来自两个环境上的实测：**Windows 11** build 28000 / 26H1（物理机，单显示器 3840×2160 @150%），
 > 以及 **Windows 10 22H2** build 19045（VMware 虚拟机，单显示器 1684×1134 @100%）。
-> 其他 Windows 版本、物理的 Win10 机器、多显示器都未验证，详见 [已知限制](#已知限制)。
+> Win10 虚拟机上还用**两块虚拟显示器**（对称与不对称两种布局）测过多显示器。
+> 其他 Windows 版本、物理的 Win10 机器、物理多显示器、Win11 上的多显示器都未验证，详见 [已知限制](#已知限制)。
 
 `win-desk-kit` 是一个纯 Rust 库：它接管（或旁路监听）Windows 原生桌面外壳 `explorer.exe` 的视觉与交互部分，
 把底层的 Win32 / COM / WinRT 通信封装成**安全的 Rust 结构体与事件流**，让你可以用任意 UI 框架
@@ -269,7 +270,7 @@ Replace 下我们不能用 `SHAppBarMessage`，所以屏幕工作区（最大化
 - 用户**在运行期间切换"自动隐藏任务栏"**：库用"原生任务栏窗口是否贴边"判断并作废旧记录。`ABM_SETSTATE` 切换后注册表不更新、
   Replace 下 `ABM_GETSTATE` 又会发给我们自己，所以只能用窗口矩形这个间接信号。**这条路径没有在真机上测过**
   （Replace 运行时无法从外部触发切换），只有"外部改写工作区后库会重新预留"的模拟测试。
-- 多显示器：逻辑按显示器独立，有合成布局的单元测试；**没有第二块屏做真机验证**。`SPI_SETWORKAREA` 靠矩形判断是哪块显示器。
+- 多显示器：**在 Win10 虚拟机的两块虚拟显示器上验证过**（见 `examples/multimon_test.rs`，对称与"第二块更小且垂直错开"两种布局，都是 100% DPI）。`SPI_SETWORKAREA` 靠矩形判断是哪块显示器，实测各自独立。**没有验证**：混合 DPI、第二块屏在主屏左边/上边（负坐标）、3 块及以上、物理多显示器、Win11 上的多显示器。
 
 ### 作为外壳处理第三方 AppBar（Replace）
 
@@ -297,7 +298,7 @@ Replace 下宿主窗口占用了 `Shell_TrayWnd`，所有程序调用 `SHAppBarM
 - **真实程序验证：Windows 自带的放大镜（停靠模式）**注册成功——它发的是 `ABM_NEW`→`QUERYPOS`→`SETPOS`→每条边的 `GETAUTOHIDEBAR`/`GETSTATE`，工作区顶部随之预留 150px，被强杀（没发 `ABM_REMOVE`）后 ≤3 秒清理。除此之外只用自己写的客户端（`examples/appbar_client.rs`，同一个 `SHAppBarMessage`）验证过。**没有验证过 Rainmeter 之外的第三方侧栏**；注意 **Rainmeter 本身不使用 AppBar 协议**（小组件是普通桌面窗口），不在这条覆盖范围内。
 - **32 位调用方**（WOW64）的报文更短、布局不同，**不支持，也不计划支持**（返回 0）。本库的范围只含 64 位 Windows。
 - **DPI 不感知的 AppBar** 发来的是虚拟化坐标，没有换算。
-- 多显示器：逻辑按显示器分开，没有第二块屏做真机验证。
+- 多显示器：见上，只在 Win10 虚拟机的两块虚拟显示器上验证过。
 - 其他程序若找到的是 explorer 自己的（被我们隐藏的）`Shell_TrayWnd` 而不是我们的，注册会落到 explorer 上；我们把宿主窗口置于最顶层使 `FindWindow` 优先命中它，但没有对这个顺序做保证。
 
 ### 异步
@@ -358,7 +359,8 @@ while let Some(ev) = events.next().await { /* ... */ }
 - 只在两个环境上验证（Win11 物理机、Win10 22H2 虚拟机，各一台）；**其他 Windows 版本、物理的 Win10 机器未验证**。虚拟机的显示适配器、DPI（100%）与物理机不同，结论不等于所有 Win10 机器。
 - **Windows 10 与 Windows 11 的已知差异**（实测）：explorer 在原生任务栏窗口被隐藏再显示后，Win10 会丢弃没有注册 AppBar 的原始工作区预留，Win11 不会；所以在 Win10 上 Replace 宿主 `shutdown` 恢复原生任务栏后，别的程序用 `SPI_SETWORKAREA` 直接设置的预留会随之消失（真正注册过 AppBar 的不受影响）。另外 `SHQueryUserNotificationState` 在测试用的 Win10 虚拟机里基线就是 6（QUIET_TIME）且不随全屏变化，原因没有查明；库的全屏检测以几何判断为主，所以不受影响。
 - 宿主运行在不允许脱离的 Job 里时，"被终端/IDE 杀进程树"这种退出无法自动恢复任务栏（会收到 `WatchdogSharesJob`）。
-- **多显示器、真实热插拔未验证**（只有一块屏）：几何计算有单元测试（合成的双屏布局，含负坐标与混合 DPI），分辨率/DPI 切换是真机测的，但"拔插第二块屏"没测。
+- **多显示器**只在 Win10 虚拟机的两块虚拟显示器上做过真机验证；几何计算另有单元测试（合成的双屏布局，含负坐标与混合 DPI）。**热插拔**用 VMware Tools 在运行中拿掉、加回第二块虚拟显示器做过一次：宿主每次都收到 `MonitorsChanged`、没有崩溃，退出后现场完整还原；但**加回之后第二块屏会多占 40px**（我们自己预留的 48px 之外，还叠着一段原生任务栏留下的 40px 预留，直到宿主退出才释放），原因没有查明，不是物理拔插。
+- **`appbar_all_monitors` 默认是 `true`，而 `multimon_test` 之前的所有示例都用 `false`**：默认路径在这次之前从没有真机跑过。
 - **远程桌面等其他会话事件**未测；`SessionState::Logon/Logoff` 只有解析，没有实测。
 - **资源管理器文件右键菜单（`IContextMenu`）未验证**，原理上回投 `WM_COMMAND` 无效。
 - **非管理员下的 Win 键拦截未验证**（测试无结论）；未使用物理键盘测试，只用 `SendInput`。
@@ -380,6 +382,7 @@ while let Some(ev) = events.next().await { /* ... */ }
 | `api_test` | 窗口操作、音量、AppBar 四边与动态更新，逐项 PASS/FAIL | 管理员 |
 | `appbar_test` | AppBar 工作区、模拟显示器变化、全屏检测 | 管理员 |
 | `rainmeter_test` | 真实 Rainmeter：托盘接管、拦截它的真实右键菜单（21 项、9 个带子菜单）、回投命令「管理」确认它真的执行并关闭弹出的窗口（Rainmeter 没运行时跳过；绝不执行「退出」） | — |
+| `multimon_test` | 多显示器（`appbar_all_monitors` 默认路径）：Enhance 下各屏注册 AppBar、Replace 下主/副任务栏隐藏与恢复、自动隐藏时各屏各自预留、第三方 AppBar 只影响所在屏、崩溃后各屏还原（**会临时切换自动隐藏**；少于两块屏时输出 `[SKIP]` 且什么也不做） | — |
 | `appbar_client` | 一个"第三方 AppBar"：真实 `SHAppBarMessage` 注册/查询/提交/注销并打印回调（可单独对着 explorer 运行做对照） | — |
 | `appbar_host_test` | Replace 下宿主处理第三方 AppBar：叠放、退让、回调、不注销就消失、全屏回调、与自动隐藏叠加、宿主崩溃还原（会临时切换自动隐藏） | — |
 | `work_area_test` | Replace 模式工作区：自动隐藏、不同边、他人占用、崩溃还原（**会临时切换任务栏自动隐藏设置**，结束时还原并校验） | — |
@@ -424,6 +427,11 @@ cargo doc --all-features --no-deps              # 公开 API 已全部有文档�
 **示例都假设默认 feature**（`--no-default-features` 下大部分示例编译不过，这是有意的：它们演示的就是默认能力）；
 需要额外 feature 的示例在 `Cargo.toml` 里用 `required-features` 声明，缺 feature 时被跳过而不是让整个构建失败。
 
+### 在虚拟机里做真机测试
+
+[`tools/vm-agent`](tools/vm-agent/README.md) 是一个放在测试虚拟机里的提权代理（**不属于库**），比 `vmrun` 的来宾操作好用得多：同步返回输出与退出码、约 100 ms 一次调用、能截所有显示器。
+Win10 与多显示器的验证都是靠它做的；README 里也记录了用 VMware 配出两块虚拟显示器时踩过的坑。
+
 ### 持续集成
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 GitHub 的 Windows runner 上检查：clippy（`-D warnings`）、文档（`-D warnings`）、
@@ -447,7 +455,8 @@ cargo doc --all-features --no-deps              # 公开 API 已全部有文档�
 | Guard 全路径、看门狗监督、锁屏自愈、explorer 重启自愈 | ✅ |
 | 非管理员完整跑一遍 | 按设计降级；Clash 菜单读不到 |
 | **Windows 10 22H2（虚拟机）**：AppBar、Replace 隐藏/恢复、工作区、崩溃保护矩阵、看门狗监督、explorer 重启自愈、托盘 e2e、菜单拦截、Win 键、真实分辨率切换、桌面层、桌面图标读写、缩略图 | ✅（见 [TEST_REPORT](docs/TEST_REPORT.md) 的 Win10 一节） |
-| 多显示器真实热插拔、物理 Win10 机器、远程桌面、`IContextMenu`、非管理员 Win 键、Win10 上的锁屏自愈与真实托盘程序（Clash/蓝牙等） | ❌ 未验证 |
+| **多显示器（Win10 虚拟机，两块虚拟屏，对称与不对称布局）**：Enhance 下两块屏各注册 AppBar；Replace 下主/副任务栏都隐藏与恢复；原生自动隐藏时每块屏各自预留且不拉锯；第三方 AppBar 只影响所在那块屏；崩溃后两块屏都还原 | ✅（`multimon_test` 29/29，见 [TEST_REPORT](docs/TEST_REPORT.md)） |
+| 物理多显示器、混合 DPI、负坐标、3 块及以上、物理 Win10 机器、远程桌面、`IContextMenu`、非管理员 Win 键、Win10 上的锁屏自愈与真实托盘程序（Clash/蓝牙等） | ❌ 未验证 |
 
 ## 工程结构
 

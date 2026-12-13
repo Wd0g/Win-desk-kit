@@ -3,7 +3,8 @@
 //! 用来验证 Replace 模式下宿主是否像 explorer 一样响应 AppBar 协议（见 `examples/appbar_host_test.rs`），
 //! 也可以单独对着真实的 explorer 运行，对照"真实系统的行为应该是什么"。
 //!
-//! 用法：`appbar_client [--edge top|bottom|left|right] [--size 像素] [--secs 秒] [--no-remove] [--label 名字] [--try-autohide]`
+//! 用法：`appbar_client [--edge top|bottom|left|right] [--size 像素] [--secs 秒] [--no-remove] [--label 名字] [--try-autohide] [--monitor N]`
+//! （`--monitor N`：停靠在第 N 块显示器上，按从左到右排序，0 起；默认主显示器）
 //!
 //! 输出（每行一个事件，供测试程序解析）：
 //! - `NEW ok=<bool>`、`QUERYPOS in=(l,t,r,b) out=(l,t,r,b) ret=<n>`、`SETPOS in=... out=... ret=<n>`
@@ -75,11 +76,36 @@ fn main() {
         )
         .unwrap();
 
-        // 主显示器矩形
-        let mon = MonitorFromPoint(windows::Win32::Foundation::POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(mon, &mut mi);
-        let m = mi.rcMonitor;
+        // 目标显示器矩形：默认主显示器；`--monitor N` 时取按从左到右排序的第 N 块
+        let m = match arg("--monitor").and_then(|s| s.parse::<usize>().ok()) {
+            Some(n) => {
+                let mut rects: Vec<RECT> = Vec::new();
+                unsafe extern "system" fn cb(
+                    _: windows::Win32::Graphics::Gdi::HMONITOR,
+                    _: windows::Win32::Graphics::Gdi::HDC,
+                    r: *mut RECT,
+                    lp: LPARAM,
+                ) -> windows::core::BOOL {
+                    unsafe { (*(lp.0 as *mut Vec<RECT>)).push(*r) };
+                    windows::core::BOOL(1)
+                }
+                let _ = windows::Win32::Graphics::Gdi::EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut rects as *mut _ as isize));
+                rects.sort_by_key(|r| r.left);
+                match rects.get(n) {
+                    Some(r) => *r,
+                    None => {
+                        println!("{label} NO_SUCH_MONITOR index={n} count={}", rects.len());
+                        return;
+                    }
+                }
+            }
+            None => {
+                let mon = MonitorFromPoint(windows::Win32::Foundation::POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(mon, &mut mi);
+                mi.rcMonitor
+            }
+        };
         println!("{label} MONITOR rc={}", rc_str(&m));
 
         let mut abd = APPBARDATA {

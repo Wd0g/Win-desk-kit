@@ -422,3 +422,27 @@ Replace 模式隐藏原生任务栏 2 秒后触发故障，进程死亡后检查
 4. **`ctrlbreak` 用例会让我的运行器控制台停在"终止批处理操作吗(Y/N)?"**，之后的 `winkey_test` 把按键打到了这个卡住的控制台上，表现为超时。清掉后 14 秒跑完、结果与之前一致。这是测试运行器的副作用，不是库的问题。
 5. **我的 PowerShell 辅助脚本出过三次问题**：`ProcessStartInfo.ArgumentList` 在这个 PowerShell 里是 null，13 次调用在启动前就失败了；`dot-source` 被执行策略禁止；有一条命令因为文本里的字符被工具拒绝执行。都发生在测试运行器里，没有在来宾里留下任何东西。
 6. 清理后核对：任务栏设置的 `flags` 与停靠边没变；`StuckRects3` 里存的屏幕尺寸字段被 explorer 按当前分辨率重写了（旧值是 1024×768 时代的），所以**不是字节级一致**，但用户可见的设置没变。
+
+## 附：多显示器（Win10 虚拟机，两块虚拟显示器）
+
+**为什么之前没测**：只有一块物理屏。**怎么做到的**：从虚拟机快照做**链接克隆**（原虚拟机不动），在克隆的 vmx 里加
+`svga.numDisplays = "2"`、`svga.autodetect = "TRUE"`、`guestInfo.svga.wddm.bootTopology = "1920x1200+0+0 1920x1200+1920+0"`，**开机时**得到两块显示器；
+运行时用 `VMwareResolutionSet.exe <主屏> <总数> , x y w h , x y w h` 拿掉/加回第二块。
+
+**一路上被推翻的假设**：
+1. 只写 `svga.numDisplays`、不写 `bootTopology`：来宾里始终只有 1 个显示器，`DISPLAY2` 一直是 `attached=False`，`DisplaySwitch /extend` 也没用。
+2. `VMwareResolutionSet` 在**没有** `bootTopology` 时会把两个段合并成一块 3542×1200 的大屏，不是两块显示器。
+3. **Workstation 的图形界面窗口会覆盖拓扑**：日志里出现 `Tools_SetGuestResolution: Sending rpcMsg = Resolution_Set 3542 1200`——是宿主侧的"自动适应客户机"在跟着窗口调整。
+   关掉 `vmware.exe` 界面进程、以无界面方式启动后才稳定（连续观察 4 分钟 `monitors=2`）。
+4. 文档建议的 `guestInfo.svga.wddm.modeset="FALSE"` + `restrictModesToBootTopology="TRUE"` 在这里**反而让第二块显示器消失**，去掉后正常。
+5. 不带 `-snapshot` 的链接克隆会在**原虚拟机上自动新建一个快照**（`Clone`）。测完后已删除，并把原虚拟机还原到"快照 1"后重新启动。
+
+**`examples/multimon_test.rs`**（只有 1 块屏时输出 `[SKIP]` 且什么也不做）：对称布局与"第二块 1280×1024 且垂直错开 100px"的布局，**各 29/29**。覆盖：
+Enhance 下两块屏各注册 AppBar（工作区各自少 48）；Replace 下主/副任务栏都隐藏与恢复，借用预留时工作区不变；原生自动隐藏时每块屏各自预留 48、3.5 秒内只有 1 种状态；
+第三方 AppBar 停靠在第二块屏右侧只影响那块屏、停靠在第一块屏左侧只影响第一块；崩溃（panic、abort+看门狗）两块屏同时还原，abort 无看门狗两块屏都残留、`--restore` 后都清理。
+
+**热插拔（手动，没有做成示例，因为依赖 VMware Tools 的工具）**：运行 Replace 宿主时拿掉、加回第二块显示器。每次都收到 `MonitorsChanged` 与对应的 `WorkAreaChanged`，没有崩溃或警告；
+宿主正常退出后现场完整还原（工作区回到基线、主/副任务栏都可见、无状态文件）。**发现**：加回之后第二块屏底部被预留 88px（我们的 48 + 40px 原生残留），多占 40px 直到退出。
+事件序列里主屏还出现过一次 1152→1160 的条带抖动（先按"自己预留"算，随后又借用原生预留），最终收敛。
+
+**没验证**：混合 DPI、第二块屏在主屏左/上（负坐标）、3 块及以上、物理多显示器、Win11 多显示器。两块虚拟屏都是 100% DPI。
