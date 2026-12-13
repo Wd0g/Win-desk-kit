@@ -420,6 +420,75 @@ fn main() {
         std::thread::sleep(Duration::from_millis(800));
     }
 
+    // ═════════ S9. explorer 自己的任务栏窗口向我们注册（热插拔显示器时副任务栏重建就是这样）═════════
+    //
+    // Replace 下我们的宿主窗口类名也是 Shell_TrayWnd，explorer 重建副任务栏时会把 AppBar 注册发给我们。
+    // 用类名 Shell_SecondaryTrayWnd 的另一个进程来冒充它。之前的缺陷（在 Win10 虚拟机上用 VMware 拿掉再加回第二块
+    // 显示器时发现）：1) 被当成第三方 AppBar 记账，运行期间多占一条任务栏的厚度，且每次协商叠加；
+    // 2) explorer 以为自己注册过了、不会再向系统注册，宿主退出后那块屏任务栏可见而工作区没有它的预留。
+    println!("\n== S9. explorer 自己的任务栏窗口向宿主注册 ==");
+    let fake_px = 60; // 提议一条右侧 60px 的"任务栏"：当前右侧没有任何预留，所以能分辨"有没有补回"
+    {
+        let (host, rx) = ShellHost::start(replace_config(true)).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut n = Client::spawn(&["--native-class", "--edge", "right", "--size", "60", "--secs", "3", "--no-remove", "--label", "N"]);
+        let sp = n.wait_line("SETPOS", 5000).unwrap_or_default();
+        check("应答成功", sp.contains("ret=1") && !sp.is_empty(), sp.clone());
+        check(
+            "不调整它提议的矩形（不是第三方，不参与叠放与退让）",
+            rc_of(&sp, "in").is_some() && rc_of(&sp, "in") == rc_of(&sp, "out"),
+            sp.clone(),
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        check("运行期间工作区不受它影响（没有被当成第三方记账）", work() == orig, format!("{:?}", work()));
+        let evs = events_matching(&rx, 500, |t| matches!(t, TaskbarEvent::ExternalAppBarChanged { .. }));
+        check("不发 ExternalAppBarChanged", evs.is_empty(), format!("{} 个", evs.len()));
+        host.shutdown();
+        let expect = sr(m.left, m.top, m.right - fake_px, m.bottom - native_px);
+        let (w, ok) = wait_work(expect, 3000);
+        check(
+            "宿主退出后，补回了被吞掉的那条注册对应的预留（explorer 以为自己注册过了，不会再注册）",
+            ok,
+            format!("{w:?} 期望 {expect:?}"),
+        );
+        let _ = n.finish();
+        // 清理我们为了验证而补回的这条"假预留"
+        let _ = win_desk_kit::monitor::set_work_area(orig);
+        run_restore();
+        let (w, ok) = wait_work(orig, 3000);
+        check("清理后工作区回到初始值", ok, format!("{w:?}"));
+    }
+    println!("-- S9c. 窗口不贴边（模拟任务栏设为自动隐藏、滑出屏幕）：explorer 照样会发 SETPOS，但退出时不应补 --");
+    {
+        let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut n = Client::spawn(&["--native-class", "--offscreen", "--edge", "right", "--size", "60", "--secs", "3", "--no-remove", "--label", "N3"]);
+        let sp = n.wait_line("SETPOS", 5000).unwrap_or_default();
+        check("应答成功", sp.contains("ret=1") && !sp.is_empty(), sp.clone());
+        std::thread::sleep(Duration::from_millis(1500));
+        host.shutdown();
+        std::thread::sleep(Duration::from_millis(1500));
+        check(
+            "窗口没贴边：不补，不会因为 explorer 的 SETPOS 在自动隐藏时错误地预留一条",
+            work() == orig,
+            format!("{:?}", work()),
+        );
+        let _ = n.finish();
+        let _ = win_desk_kit::monitor::set_work_area(orig);
+        run_restore();
+    }
+    println!("-- S9b. 它注销之后，退出时不应再补 --");
+    {
+        let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut n = Client::spawn(&["--native-class", "--edge", "right", "--size", "60", "--secs", "2", "--label", "N2"]);
+        let _ = n.wait_line("SETPOS", 5000);
+        let _ = n.wait_line("REMOVE", 5000);
+        let _ = n.finish();
+        host.shutdown();
+        std::thread::sleep(Duration::from_millis(1500));
+        check("注销了的注册，退出时不补", work() == orig, format!("{:?}", work()));
+    }
     // ── 最终校验 ──
     run_restore();
     check(

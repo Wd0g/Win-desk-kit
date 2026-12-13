@@ -359,7 +359,9 @@ while let Some(ev) = events.next().await { /* ... */ }
 - 只在两个环境上验证（Win11 物理机、Win10 22H2 虚拟机，各一台）；**其他 Windows 版本、物理的 Win10 机器未验证**。虚拟机的显示适配器、DPI（100%）与物理机不同，结论不等于所有 Win10 机器。
 - **Windows 10 与 Windows 11 的已知差异**（实测）：explorer 在原生任务栏窗口被隐藏再显示后，Win10 会丢弃没有注册 AppBar 的原始工作区预留，Win11 不会；所以在 Win10 上 Replace 宿主 `shutdown` 恢复原生任务栏后，别的程序用 `SPI_SETWORKAREA` 直接设置的预留会随之消失（真正注册过 AppBar 的不受影响）。另外 `SHQueryUserNotificationState` 在测试用的 Win10 虚拟机里基线就是 6（QUIET_TIME）且不随全屏变化，原因没有查明；库的全屏检测以几何判断为主，所以不受影响。
 - 宿主运行在不允许脱离的 Job 里时，"被终端/IDE 杀进程树"这种退出无法自动恢复任务栏（会收到 `WatchdogSharesJob`）。
-- **多显示器**只在 Win10 虚拟机的两块虚拟显示器上做过真机验证；几何计算另有单元测试（合成的双屏布局，含负坐标与混合 DPI）。**热插拔**用 VMware Tools 在运行中拿掉、加回第二块虚拟显示器做过一次：宿主每次都收到 `MonitorsChanged`、没有崩溃，退出后现场完整还原；但**加回之后第二块屏会多占 40px**（我们自己预留的 48px 之外，还叠着一段原生任务栏留下的 40px 预留，直到宿主退出才释放），原因没有查明，不是物理拔插。
+- **多显示器**只在 Win10 虚拟机的两块虚拟显示器上做过真机验证；几何计算另有单元测试（合成的双屏布局，含负坐标与混合 DPI）。
+- **热插拔**用 VMware Tools 在运行中拿掉、加回第二块虚拟显示器验证过（**不是物理拔插**）。验证中发现并修掉了两个问题：explorer 重建副任务栏时会向"叫 `Shell_TrayWnd` 的窗口"（Replace 下是我们）注册 AppBar——旧代码把它当成第三方 AppBar 记账（运行期间第二块屏多占 40px，每次协商还叠加），而且因为 explorer 以为自己注册过了，宿主退出后那块屏**任务栏可见、工作区却没有它的预留**。现在：来自 explorer 自己任务栏窗口的注册只应答、不记账，退出时补回预留（前提：直接问 explorer 确认任务栏**没有**设为自动隐藏，且那扇窗口当前确实贴边）。**看门狗进程补不回**：它不知道进程内吞掉过哪些注册，宿主 `abort` 且恰好发生在热插拔之后时，这块屏会残留一段没有预留的任务栏，需要手动切一下"自动隐藏任务栏"让 explorer 重新注册。
+- **`appbar_all_monitors` 默认是 `true`，而 `multimon_test` 之前的所有示例都用 `false`**：默认路径在这次之前从没有真机跑过。
 - **`appbar_all_monitors` 默认是 `true`，而 `multimon_test` 之前的所有示例都用 `false`**：默认路径在这次之前从没有真机跑过。
 - **远程桌面等其他会话事件**未测；`SessionState::Logon/Logoff` 只有解析，没有实测。
 - **资源管理器文件右键菜单（`IContextMenu`）未验证**，原理上回投 `WM_COMMAND` 无效。
@@ -409,7 +411,7 @@ while let Some(ev) = events.next().await { /* ... */ }
 **iced 演示**：[`demo/iced-shell`](demo/iced-shell/README.md)（独立工程，不会把 iced 拖进本库依赖树）：
 `cd demo/iced-shell && cargo run -- --replace --intercept-menu`。
 
-调试环境变量：`WDK_DEBUG_HOOK=1`（菜单事件与读取失败原因）、`WDK_DEBUG_COPYDATA=1`（打印未识别的 `WM_COPYDATA`）。
+调试环境变量：`WDK_DEBUG_HOOK=1`（菜单事件与读取失败原因）、`WDK_DEBUG_COPYDATA=1`（打印未识别的 `WM_COPYDATA`，以及 Replace 下收到的每条 AppBar 消息）、`WDK_DEBUG_WORKAREA=1`（Replace 下每块显示器每次校验的完整决策过程：当前值、基线、原生任务栏、规划结果、最终值，以及退出时补回预留的判断依据）。
 
 > **运行这些示例前请知悉**：`Replace` 类示例会隐藏你的原生任务栏（看门狗与 `shutdown` 会恢复）；
 > `display_change_test` 会切换分辨率（桌面图标可能被系统重新排布）；`session_test` 会锁屏；`explorer_restart_test` 会结束 explorer；
@@ -418,8 +420,8 @@ while let Some(ev) = events.next().await { /* ... */ }
 ## 测试
 
 ```powershell
-cargo test                                      # 默认 feature：35 个单元测试 + 文档测试（示例里需要 sys-status / desktop / apps / futures 的会被跳过）
-cargo test --all-features                       # 39 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何与工作区规划、serde 往返、单例、变化检测、应用搜索、异步事件流……）
+cargo test                                      # 默认 feature：36 个单元测试 + 文档测试（示例里需要 sys-status / desktop / apps / futures 的会被跳过）
+cargo test --all-features                       # 40 个单元测试（协议解析与语义、菜单树、GetRect 协议、几何与工作区规划、serde 往返、单例、变化检测、应用搜索、异步事件流……）
 cargo clippy --all-features --all-targets       # 0 警告
 cargo doc --all-features --no-deps              # 公开 API 已全部有文档（#![warn(missing_docs)]），各特性组合 0 警告
 ```

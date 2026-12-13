@@ -3,7 +3,9 @@
 //! 用来验证 Replace 模式下宿主是否像 explorer 一样响应 AppBar 协议（见 `examples/appbar_host_test.rs`），
 //! 也可以单独对着真实的 explorer 运行，对照"真实系统的行为应该是什么"。
 //!
-//! 用法：`appbar_client [--edge top|bottom|left|right] [--size 像素] [--secs 秒] [--no-remove] [--label 名字] [--try-autohide] [--monitor N]`
+//! 用法：`appbar_client [--edge top|bottom|left|right] [--size 像素] [--secs 秒] [--no-remove] [--label 名字] [--try-autohide] [--monitor N] [--native-class]`
+//! （`--native-class`：窗口类名用 `Shell_SecondaryTrayWnd`，冒充 explorer 自己的副任务栏；窗口会像真的任务栏一样移到它提交的位置。
+//! `--offscreen`：与 `--native-class` 合用，窗口被移到屏幕外——模拟任务栏设为"自动隐藏"时平时滑出屏幕、矩形不贴边的状态）
 //! （`--monitor N`：停靠在第 N 块显示器上，按从左到右排序，0 起；默认主显示器）
 //!
 //! 输出（每行一个事件，供测试程序解析）：
@@ -54,6 +56,8 @@ fn main() {
     let size: i32 = arg("--size").and_then(|s| s.parse().ok()).unwrap_or(100);
     let secs: u64 = arg("--secs").and_then(|s| s.parse().ok()).unwrap_or(3);
     let no_remove = args.iter().any(|a| a == "--no-remove");
+    let native_class = args.iter().any(|a| a == "--native-class");
+    let offscreen = args.iter().any(|a| a == "--offscreen");
     let label = arg("--label").unwrap_or_else(|| "client".into());
     let edge = match edge_name.as_str() {
         "top" => ABE_TOP,
@@ -64,7 +68,7 @@ fn main() {
 
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
-        let class = w!("WdkAppBarClient");
+        let class = if native_class { w!("Shell_SecondaryTrayWnd") } else { w!("WdkAppBarClient") };
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() });
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -152,7 +156,8 @@ fn main() {
         let before_set = abd.rc;
         let r = SHAppBarMessage(ABM_SETPOS, &mut abd);
         println!("{label} SETPOS in={} out={} ret={r}", rc_str(&before_set), rc_str(&abd.rc));
-        let _ = MoveWindow(hwnd, abd.rc.left, abd.rc.top, abd.rc.right - abd.rc.left, abd.rc.bottom - abd.rc.top, true);
+        let dx = if native_class && offscreen { 20000 } else { 0 };
+        let _ = MoveWindow(hwnd, abd.rc.left + dx, abd.rc.top, abd.rc.right - abd.rc.left, abd.rc.bottom - abd.rc.top, true);
         println!("{label} FINAL rc={}", rc_str(&abd.rc));
 
         // 等待并打印回调

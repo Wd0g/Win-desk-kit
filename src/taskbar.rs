@@ -1,4 +1,4 @@
-﻿//! 模块 1：任务栏与窗口管理 (`taskbar`)
+//! 模块 1：任务栏与窗口管理 (`taskbar`)
 //!
 //! 核心职责：
 //! 1. 隐藏/恢复原生任务栏（主屏 `Shell_TrayWnd`、副屏 `Shell_SecondaryTrayWnd` 及 Win11 XAML 承载子窗口）。
@@ -72,6 +72,81 @@ pub fn any_native_taskbar_visible() -> bool {
         let _ = EnumWindows(Some(proc), LPARAM(&mut found as *mut _ as isize));
     }
     found
+}
+
+/// 这个窗口是不是 explorer 自己的任务栏窗口（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`，且不属于本进程）。
+///
+/// Replace 模式下我们的宿主窗口类名也是 `Shell_TrayWnd`，所以 explorer 的任务栏（尤其是热插拔显示器时新建的
+/// 副任务栏）用 `FindWindow("Shell_TrayWnd")` 去注册 AppBar 时会找到**我们**。需要用它把这种注册和
+/// 第三方程序的注册区分开。
+pub(crate) fn is_native_taskbar_window(hwnd: HWND) -> bool {
+    let class_name = get_window_class(hwnd);
+    if class_name != "Shell_TrayWnd" && class_name != "Shell_SecondaryTrayWnd" {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid != 0 && pid != std::process::id()
+}
+
+/// 向 explorer 的主任务栏直接询问"是否设为自动隐藏"（`ABM_GETSTATE` 的 `ABS_AUTOHIDE` 位）。
+///
+/// 为什么不用 `SHAppBarMessage(ABM_GETSTATE)`：它会发给系统里**第一个**叫 `Shell_TrayWnd` 的窗口，
+/// Replace 模式下那可能是我们自己的宿主窗口。所以这里按抓包得到的线协议（见 `appbar_host`）自己把
+/// `WM_COPYDATA` 发给 explorer 的那扇窗口。
+///
+/// 为什么不用窗口矩形判断：实测 Windows 10 的**副任务栏**在自动隐藏时矩形仍然贴边（不像主任务栏会滑出屏幕）。
+/// 也不用注册表：`ABM_SETSTATE` 切换后 `StuckRects3` 并不更新。
+///
+/// 读不到（explorer 不在、没响应）返回 `None`，调用方应当按"不确定"处理。
+pub(crate) fn native_autohide_enabled() -> Option<bool> {
+    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, WM_COPYDATA};
+    const ABM_GETSTATE_ID: u32 = 4;
+    const ABS_AUTOHIDE_BIT: isize = 1;
+
+    unsafe extern "system" fn proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let slot = unsafe { &mut *(lparam.0 as *mut Option<HWND>) };
+        if get_window_class(hwnd) == "Shell_TrayWnd" {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid != 0 && pid != std::process::id() {
+                *slot = Some(hwnd);
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut tray: Option<HWND> = None;
+    unsafe {
+        let _ = EnumWindows(Some(proc), LPARAM(&mut tray as *mut _ as isize));
+    }
+    let tray = tray?;
+
+    // 64 字节报文（64 位调用方）：0 cbSize(0x28)、4 hWnd、40 dwMessage、56 dwSourceProcessId；ABM_GETSTATE 不需要共享内存
+    let desktop = unsafe { GetDesktopWindow() };
+    let mut buf = [0u8; 64];
+    buf[0..4].copy_from_slice(&0x28u32.to_le_bytes());
+    buf[4..8].copy_from_slice(&(desktop.0 as usize as u32).to_le_bytes());
+    buf[40..44].copy_from_slice(&ABM_GETSTATE_ID.to_le_bytes());
+    buf[56..60].copy_from_slice(&std::process::id().to_le_bytes());
+    let cds = COPYDATASTRUCT { dwData: 0, cbData: buf.len() as u32, lpData: buf.as_mut_ptr() as *mut c_void };
+    let mut result = 0usize;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            tray,
+            WM_COPYDATA,
+            WPARAM(desktop.0 as usize),
+            LPARAM(&cds as *const _ as isize),
+            SMTO_ABORTIFHUNG,
+            1000,
+            Some(&mut result),
+        )
+    };
+    if sent.0 == 0 {
+        return None;
+    }
+    Some((result as isize) & ABS_AUTOHIDE_BIT != 0)
 }
 
 /// 原生（非本进程）任务栏窗口的屏幕矩形，主屏与副屏都包含。

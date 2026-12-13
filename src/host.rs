@@ -1,4 +1,4 @@
-//! 无头外壳核心宿主 (`ShellHost`) 与后台 Win32 消息泵线程
+﻿//! 无头外壳核心宿主 (`ShellHost`) 与后台 Win32 消息泵线程
 //!
 //! 将隐藏任务栏、AppBar 注册、`WM_COPYDATA` 托盘拦截、`SetWinEventHook` 窗口与 `#32768` 菜单捕获、
 //! `WH_KEYBOARD_LL` Win 键钩子及会话自愈统一托管在专用 Win32 GUI 线程中，
@@ -1411,6 +1411,17 @@ fn sync_appbars(ctx: &PumpSharedContext) {
                 records_changed = true;
             }
 
+            // 排查工作区问题用：设置环境变量 WDK_DEBUG_WORKAREA 后，打印每块显示器每次校验的完整决策过程
+            if std::env::var_os("WDK_DEBUG_WORKAREA").is_some() {
+                let ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() % 1_000_000)
+                    .unwrap_or(0);
+                eprintln!(
+                    "[workarea {ms:>6}] id={} rect={:?} current={:?} rec={:?} base={:?} native={:?} natives={} plan_strip={:?} plan_new={:?} want={:?} final={:?}",
+                    m.id, m.rect, current, rec_edits, base, native, natives.len(), plan.strip, plan.new_work_area, want, final_wa
+                );
+            }
             if st.vacated.get(&m.id) != Some(&plan.strip) {
                 st.vacated.insert(m.id, plan.strip);
                 let _ = ctx
@@ -1855,7 +1866,7 @@ fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT
     use windows::Win32::UI::Shell::{
         ABM_ACTIVATE, ABM_GETAUTOHIDEBAR, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABM_GETTASKBARPOS, ABM_NEW,
         ABM_QUERYPOS, ABM_REMOVE, ABM_SETAUTOHIDEBAR, ABM_SETAUTOHIDEBAREX, ABM_SETPOS, ABM_SETSTATE,
-        ABM_WINDOWPOSCHANGED, ABN_POSCHANGED,
+        ABM_WINDOWPOSCHANGED,
     };
     let cds = unsafe { &*cds_ptr };
     if cds.lpData.is_null() {
@@ -1871,6 +1882,35 @@ fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT
     let hwnd_raw = m.hwnd as usize;
     if std::env::var_os("WDK_DEBUG_COPYDATA").is_some() {
         eprintln!("[appbar] msg={} hwnd={hwnd_raw:#x} edge={} rc={:?}", m.message, m.edge, m.rc);
+    }
+
+    // explorer 自己的任务栏窗口发来的注册/定位不是"第三方 AppBar"：Replace 下我们的宿主窗口类名也是 `Shell_TrayWnd`，
+    // explorer 在热插拔显示器时重建副任务栏，会向"叫 Shell_TrayWnd 的窗口"（也就是我们）注册 AppBar。
+    // 如果把它当第三方记下来，它占的位置会被并入工作区，结果是加回显示器后那块屏多占一条原生任务栏的厚度，
+    // 并且每次重新协商还会叠加（实测 0→48→80→88 才稳定）。应答成功即可，不记账、不并入工作区。
+    // 这些窗口本来就被我们隐藏了，它们要占的位置由"借用原生预留"或我们自己的预留负责。
+    {
+        let positions_caller = matches!(
+            m.message,
+            ABM_NEW | ABM_REMOVE | ABM_QUERYPOS | ABM_SETPOS | ABM_ACTIVATE | ABM_WINDOWPOSCHANGED
+        );
+        if positions_caller && crate::taskbar::is_native_taskbar_window(usize_to_hwnd(hwnd_raw)) {
+            if std::env::var_os("WDK_DEBUG_COPYDATA").is_some() {
+                eprintln!("[appbar]   来自 explorer 自己的任务栏窗口，应答成功但不记账");
+            }
+            // 但要记下它提议的位置：explorer 以为自己注册过了，之后不会再向系统注册，
+            // 我们退出时要补回这块屏的预留（见 guard::repair_swallowed_native_registrations）
+            match m.message {
+                ABM_QUERYPOS | ABM_SETPOS => {
+                    if let Some(edge) = edge_from_abe(m.edge) {
+                        crate::guard::note_native_registration(hwnd_raw, edge, m.rc);
+                    }
+                }
+                ABM_REMOVE => crate::guard::forget_native_registration(hwnd_raw),
+                _ => {}
+            }
+            return LRESULT(1);
+        }
     }
 
     match m.message {

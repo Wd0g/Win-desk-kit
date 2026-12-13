@@ -175,6 +175,34 @@ pub fn undo_edits(monitor: ScreenRect, current: ScreenRect, edits: &[EdgeEdit]) 
     w
 }
 
+/// 补回被我们"吞掉"的 explorer 任务栏注册所对应的工作区预留（纯函数）。
+///
+/// Replace 下我们的宿主窗口类名也是 `Shell_TrayWnd`，explorer 重建任务栏（热插拔显示器、explorer 重启）时，
+/// 会把 AppBar 注册发给"叫这个名字的窗口"——也就是我们。我们应答成功但不记账（见 `appbar_host`）。
+/// 问题是 explorer 因此以为自己已经注册过了，之后不会再向系统注册；我们退出、把原生任务栏显示出来后，
+/// 那块屏上任务栏可见，工作区却没有它的预留，最大化窗口会盖住它（实测不会自己恢复）。
+///
+/// `edge` / `thickness_px` 是被吞掉的那次注册所提议的停靠边与厚度。当前该边的预留已经够了（≥ 厚度 - 2）
+/// 返回 `None`；不够则返回补到这个厚度之后的工作区，其他边不动。
+pub fn plan_native_repair(
+    monitor: ScreenRect,
+    work: ScreenRect,
+    edge: AppBarEdge,
+    thickness_px: i32,
+) -> Option<ScreenRect> {
+    // 厚度不能超过垂直于停靠边那一维的一半（与 `native_strip_of` 一致）：
+    // 底部/顶部的栏看显示器高度，左/右的栏看宽度。用较长边会放行把屏幕预留到只剩一小条的怪值
+    let across = match edge {
+        AppBarEdge::Top | AppBarEdge::Bottom => monitor.height(),
+        AppBarEdge::Left | AppBarEdge::Right => monitor.width(),
+    };
+    if thickness_px <= 0 || thickness_px > across / 2 {
+        return None;
+    }
+    (reserved_on_edge(monitor, work, edge) + 2 < thickness_px)
+        .then(|| work_area_with_reservation(monitor, work, edge, thickness_px))
+}
+
 /// Replace 模式下对一块显示器的工作区规划结果
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkAreaPlan {
@@ -577,6 +605,36 @@ mod tests {
             maximized_target(old, sr(0, 0, 3740, 2160), win),
             Some(sr(-11, -11, 3751, 2171))
         );
+    }
+
+    #[test]
+    fn native_repair_tops_up_only_the_missing_reservation() {
+        let mon = sr(1920, 0, 3840, 1200);
+        // 实测的损坏状态：副任务栏（40px）可见，工作区却没有它的预留
+        let broken = sr(1920, 0, 3840, 1200);
+        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 40), Some(sr(1920, 0, 3840, 1160)));
+        // 已经有足够的预留：不动（含 ±2 的容差）
+        assert_eq!(plan_native_repair(mon, sr(1920, 0, 3840, 1160), AppBarEdge::Bottom, 40), None);
+        assert_eq!(plan_native_repair(mon, sr(1920, 0, 3840, 1159), AppBarEdge::Bottom, 40), None);
+        // 别的程序占得更多：不动，也不缩小
+        assert_eq!(plan_native_repair(mon, sr(1920, 0, 3840, 1100), AppBarEdge::Bottom, 40), None);
+        // 其他边的预留保持不变（右侧别的程序占了 100）
+        assert_eq!(
+            plan_native_repair(mon, sr(1920, 0, 3740, 1200), AppBarEdge::Bottom, 40),
+            Some(sr(1920, 0, 3740, 1160))
+        );
+        // 上边、左边同理
+        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Top, 40), Some(sr(1920, 40, 3840, 1200)));
+        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Left, 60), Some(sr(1980, 0, 3840, 1200)));
+        // 不合理的厚度（0、负数、超过显示器的一半）：不动，不能因为一个怪值把工作区弄塌
+        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 0), None);
+        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, -5), None);
+        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 900), None);
+        // 恰在一半以内才算合理：高 1200 的屏，底部 600 可以，601 不行；左右栏看的是宽度（1920 的一半是 960）
+        assert!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 600).is_some());
+        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 601), None);
+        assert!(plan_native_repair(mon, broken, AppBarEdge::Left, 900).is_some());
+        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Left, 961), None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-﻿//! 安全熔断保护器（`ShellGuard`）
+//! 安全熔断保护器（`ShellGuard`）
 //!
 //! 核心职责：
 //! 1. 注册全局 Panic Hook：当宿主程序任意线程发生 Panic 时，在栈展开第一时刻立刻恢复原生任务栏与工作区。
@@ -46,6 +46,16 @@ fn kit_has_state() -> bool {
         || HIDDEN_DESKTOP_ICONS_HWND.load(Ordering::SeqCst) != 0
         || ACTIVE_APPBARS.iter().any(|s| s.load(Ordering::SeqCst) != 0)
         || has_work_area_records()
+        || has_swallowed_native()
+}
+
+#[cfg(feature = "taskbar")]
+fn has_swallowed_native() -> bool {
+    SWALLOWED_NATIVE.try_lock().map(|g| !g.is_empty()).unwrap_or(true)
+}
+#[cfg(not(feature = "taskbar"))]
+fn has_swallowed_native() -> bool {
+    false
 }
 
 // ───────────────────────── 工作区改动记录与还原 ─────────────────────────
@@ -80,6 +90,133 @@ fn has_work_area_records() -> bool {
 #[cfg(not(feature = "taskbar"))]
 fn has_work_area_records() -> bool {
     false
+}
+
+// ───────────────────── 被我们"吞掉"的 explorer 任务栏注册 ─────────────────────
+//
+// Replace 下 explorer 重建任务栏（热插拔显示器、explorer 重启）时会向"叫 Shell_TrayWnd 的窗口"——也就是我们——
+// 注册 AppBar。我们应答成功但不记账。explorer 因此不会再向系统注册，我们退出后那块屏的原生任务栏可见，
+// 工作区却没有它的预留。这里记下被吞掉的注册，恢复时据此补回（见 [`crate::monitor::plan_native_repair`]）。
+//
+// 只修我们吞掉的那些，不靠"任务栏可见但预留不足"来猜：用户把任务栏设成自动隐藏时，鼠标靠边它会滑出来，
+// 那一刻的矩形同样是贴边的，猜就会错误地永久预留一条。
+
+/// 一次被吞掉的 explorer 任务栏注册（以窗口为键，保留它最近一次提议的位置）
+#[cfg(feature = "taskbar")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NativeRegistration {
+    pub hwnd: usize,
+    pub edge: crate::config::AppBarEdge,
+    pub rect: ScreenRect,
+}
+#[cfg(feature = "taskbar")]
+static SWALLOWED_NATIVE: Mutex<Vec<NativeRegistration>> = Mutex::new(Vec::new());
+
+/// 记下（或更新）一次被吞掉的 explorer 任务栏注册
+#[cfg(feature = "taskbar")]
+pub(crate) fn note_native_registration(hwnd: usize, edge: crate::config::AppBarEdge, rect: ScreenRect) {
+    if rect.width() <= 0 || rect.height() <= 0 {
+        return;
+    }
+    if let Ok(mut g) = SWALLOWED_NATIVE.lock() {
+        match g.iter_mut().find(|r| r.hwnd == hwnd) {
+            Some(r) => {
+                r.edge = edge;
+                r.rect = rect;
+            }
+            None => g.push(NativeRegistration { hwnd, edge, rect }),
+        }
+    }
+}
+
+/// explorer 自己的任务栏注销了：不用再补
+#[cfg(feature = "taskbar")]
+pub(crate) fn forget_native_registration(hwnd: usize) {
+    if let Ok(mut g) = SWALLOWED_NATIVE.lock() {
+        g.retain(|r| r.hwnd != hwnd);
+    }
+}
+
+/// `hwnd` 这扇 explorer 任务栏窗口当前的矩形，是否确实贴着 `monitor` 的 `edge` 一侧、厚度与 `thickness` 相差不超过 2 像素。
+/// 窗口已经不存在则返回 `false`。
+#[cfg(feature = "taskbar")]
+fn native_window_is_docked_as_proposed(
+    hwnd: usize,
+    monitor: ScreenRect,
+    edge: crate::config::AppBarEdge,
+    thickness: i32,
+) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    let h = usize_to_hwnd(hwnd);
+    if !unsafe { IsWindow(Some(h)) }.as_bool() {
+        return false;
+    }
+    let rect = crate::win32_utils::get_window_rect(h);
+    matches!(
+        crate::monitor::native_strip_of(monitor, rect),
+        Some((e, t)) if e == edge && (t - thickness).abs() <= 2
+    )
+}
+
+/// 补回被吞掉的注册对应的工作区预留，并清空记录。拿不到锁（别的线程正在更新）就放弃，不阻塞恢复流程。
+#[cfg(feature = "taskbar")]
+fn repair_swallowed_native_registrations() {
+    let regs: Vec<NativeRegistration> = match SWALLOWED_NATIVE.try_lock() {
+        Ok(mut g) => std::mem::take(&mut *g),
+        Err(_) => return,
+    };
+    if regs.is_empty() {
+        return;
+    }
+    let Ok(mons) = crate::monitor::enumerate_monitors() else {
+        return;
+    };
+    // 前提：任务栏确实没有设为"自动隐藏"。自动隐藏时 explorer 照样会发 ABM_SETPOS 提议它停靠时的位置，
+    // 但真实系统里它不占工作区，补回就是错的（实测 multimon_test 退化过）。
+    // 用窗口矩形判断不行（Win10 副任务栏自动隐藏时矩形仍然贴边），所以直接问 explorer。
+    // 问不到（None）按"不确定"处理：宁可漏补也不错补。
+    let autohide = crate::taskbar::native_autohide_enabled();
+    if std::env::var_os("WDK_DEBUG_WORKAREA").is_some() {
+        eprintln!("[repair] 被吞掉的注册 {} 条；explorer 自动隐藏={autohide:?}", regs.len());
+    }
+    if autohide != Some(false) {
+        return;
+    }
+    for r in regs {
+        let (cx, cy) = ((r.rect.left + r.rect.right) / 2, (r.rect.top + r.rect.bottom) / 2);
+        // 那块显示器已经不在了（又被拔掉）：没有什么要补的
+        let Some(m) = mons
+            .iter()
+            .find(|m| cx >= m.rect.left && cx < m.rect.right && cy >= m.rect.top && cy < m.rect.bottom)
+        else {
+            continue;
+        };
+        let thickness = crate::appbar_host::extent_of(m.rect, r.edge, r.rect);
+        // 用那扇窗口**现在的真实矩形**确认它确实贴边停靠、边与厚度和它提议的一致。
+        // 必须有这一步：任务栏设为"自动隐藏"时，explorer 照样会发 ABM_SETPOS 提议它停靠时的位置，
+        // 但真实系统里自动隐藏的任务栏不占工作区（它平时滑出屏幕，矩形不贴边）。
+        // 只凭提议就补，会在自动隐藏时错误地预留一条（实测 multimon_test 退化过）。
+        let docked = native_window_is_docked_as_proposed(r.hwnd, m.rect, r.edge, thickness);
+        if std::env::var_os("WDK_DEBUG_WORKAREA").is_some() {
+            let h = usize_to_hwnd(r.hwnd);
+            eprintln!(
+                "[repair] hwnd={:#x} class={:?} proposed edge={:?} rect={:?} thickness={thickness} monitor={:?} work={:?} 窗口现在的矩形={:?} 贴边且一致={docked}",
+                r.hwnd,
+                get_window_class(h),
+                r.edge,
+                r.rect,
+                m.rect,
+                m.work_area,
+                crate::win32_utils::get_window_rect(h)
+            );
+        }
+        if !docked {
+            continue;
+        }
+        if let Some(new) = crate::monitor::plan_native_repair(m.rect, m.work_area, r.edge, thickness) {
+            let _ = crate::monitor::set_work_area(new);
+        }
+    }
 }
 
 /// 状态文件所在目录
@@ -543,6 +680,9 @@ impl ShellGuard {
         // 3.5 还原本库改过的工作区（只在当前值仍是我们设置的值时才改回，不覆盖别人之后的改动）
         #[cfg(feature = "taskbar")]
         restore_recorded_work_areas();
+        // 3.6 补回被我们吞掉的 explorer 任务栏注册对应的预留（否则那块屏上任务栏可见、工作区却没有预留）
+        #[cfg(feature = "taskbar")]
+        repair_swallowed_native_registrations();
 
         // 4. 恢复被隐藏的原生桌面图标层
         let desktop_icons_raw = HIDDEN_DESKTOP_ICONS_HWND.swap(0, Ordering::SeqCst);
