@@ -1,4 +1,4 @@
-﻿//! 无头外壳核心宿主 (`ShellHost`) 与后台 Win32 消息泵线程
+//! 无头外壳核心宿主 (`ShellHost`) 与后台 Win32 消息泵线程
 //!
 //! 将隐藏任务栏、AppBar 注册、`WM_COPYDATA` 托盘拦截、`SetWinEventHook` 窗口与 `#32768` 菜单捕获、
 //! `WH_KEYBOARD_LL` Win 键钩子及会话自愈统一托管在专用 Win32 GUI 线程中，
@@ -23,10 +23,10 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowThreadProcessId, PostMessageW, PostThreadMessageW, RegisterClassExW,
-    KillTimer, RegisterWindowMessageW, SetTimer, SetWindowPos, TranslateMessage, WM_TIMER, CW_USEDEFAULT, HWND_TOPMOST, MSG,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_QUIT, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    GetWindowThreadProcessId, KillTimer, PostMessageW, PostThreadMessageW, RegisterClassExW,
+    RegisterWindowMessageW, SetTimer, SetWindowPos, TranslateMessage, CW_USEDEFAULT, HWND_TOPMOST,
+    MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_QUIT, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -36,20 +36,20 @@ use crate::config::AppBarEdge;
 use crate::config::ScreenRect;
 use crate::config::{ShellConfig, ShellMode};
 use crate::error::{ShellError, ShellResult};
-#[cfg(all(feature = "env_guard", feature = "taskbar"))]
-use crate::events::SessionState;
 #[cfg(feature = "menu")]
 use crate::events::MenuEvent;
+#[cfg(all(feature = "env_guard", feature = "taskbar"))]
+use crate::events::SessionState;
+use crate::events::{EnvGuardEvent, ShellEvent, WarningCode};
 #[cfg(feature = "taskbar")]
 use crate::events::{MonitorInfo, TaskbarEvent, WindowSnapshot};
+#[cfg(feature = "tray")]
+use crate::events::{TrayClickAction, TrayEvent, TrayIconSnapshot, TrayItemKey};
+use crate::guard::{ShellGuard, WatchdogStatus, WatchdogSupervisor};
 #[cfg(feature = "taskbar")]
 use crate::monitor::{
     diff_monitor_ids, enumerate_monitors, foreground_fullscreen_monitor, plan_replace_work_area,
 };
-#[cfg(feature = "tray")]
-use crate::events::{TrayClickAction, TrayEvent, TrayIconSnapshot, TrayItemKey};
-use crate::events::{EnvGuardEvent, ShellEvent, WarningCode};
-use crate::guard::{ShellGuard, WatchdogStatus, WatchdogSupervisor};
 #[cfg(feature = "menu")]
 use crate::win32_utils::get_window_class;
 #[cfg(feature = "taskbar")]
@@ -468,7 +468,12 @@ impl ShellHost {
 
         unsafe {
             if hwnd_raw != 0 {
-                let _ = PostMessageW(Some(usize_to_hwnd(hwnd_raw)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(usize_to_hwnd(hwnd_raw)),
+                    WM_CLOSE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
             if tid != 0 {
                 let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
@@ -604,9 +609,13 @@ fn run_message_pump_thread(
         let shellhook_msg = {
             let w = to_wide_null("SHELLHOOK");
             let msg = RegisterWindowMessageW(PCWSTR(w.as_ptr()));
-            let reg = msg != 0 && windows::Win32::UI::WindowsAndMessaging::RegisterShellHookWindow(hwnd).as_bool();
+            let reg = msg != 0
+                && windows::Win32::UI::WindowsAndMessaging::RegisterShellHookWindow(hwnd).as_bool();
             if std::env::var_os("WDK_DEBUG_HOOK").is_some() {
-                eprintln!("[shellhook] SHELLHOOK msg id={msg:#x} registered={reg} hwnd={:#x}", hwnd_to_usize(hwnd));
+                eprintln!(
+                    "[shellhook] SHELLHOOK msg id={msg:#x} registered={reg} hwnd={:#x}",
+                    hwnd_to_usize(hwnd)
+                );
             }
             if msg != 0 && !reg {
                 let _ = event_tx.send(ShellEvent::Warning {
@@ -863,9 +872,11 @@ unsafe extern "system" fn host_wnd_proc(
                             };
                             eprintln!(
                                 "[copydata] dwData={} cbData={} from_wparam={:#x} bytes={}",
-                                cds.dwData, cds.cbData, wparam.0, bytes.join(" ")
+                                cds.dwData,
+                                cds.cbData,
+                                wparam.0,
+                                bytes.join(" ")
                             );
-
                         }
                     }
                     // Shell_NotifyIconGetRect 请求（dwData == 3）
@@ -876,13 +887,17 @@ unsafe extern "system" fn host_wnd_proc(
                         return LRESULT(0);
                     }
                     // Shell_NotifyIcon 的返回值就是这里的 LRESULT：成功处理返回 TRUE，失败（如对未知图标 MODIFY）返回 FALSE
-                    if let Some(tray_events) = unsafe { ctx.tray_registry.handle_wm_copydata(cds_ptr) } {
+                    if let Some(tray_events) =
+                        unsafe { ctx.tray_registry.handle_wm_copydata(cds_ptr) }
+                    {
                         for ev in tray_events {
                             let _ = ctx.event_tx.send(ShellEvent::Tray(ev));
                         }
                         return LRESULT(1);
                     }
-                    if !cds_ptr.is_null() && unsafe { (*cds_ptr).dwData } == crate::tray::SH_TRAY_COPYDATA_ID {
+                    if !cds_ptr.is_null()
+                        && unsafe { (*cds_ptr).dwData } == crate::tray::SH_TRAY_COPYDATA_ID
+                    {
                         return LRESULT(0);
                     }
                 }
@@ -964,7 +979,12 @@ unsafe extern "system" fn host_wnd_proc(
                             // 立即做一次，再在几秒后做第二次（显示器/explorer 唤醒后往往还没就绪）
                             resync_after_resume(&ctx, hwnd);
                             unsafe {
-                                let _ = SetTimer(Some(hwnd), RESUME_TIMER_ID, RESUME_RESYNC_DELAY_MS, None);
+                                let _ = SetTimer(
+                                    Some(hwnd),
+                                    RESUME_TIMER_ID,
+                                    RESUME_RESYNC_DELAY_MS,
+                                    None,
+                                );
                             }
                         }
                     }
@@ -984,11 +1004,9 @@ unsafe extern "system" fn host_wnd_proc(
             #[cfg(feature = "env_guard")]
             WM_WTSSESSION_CHANGE_MSG => {
                 if let Some(state) = parse_wts_session_code(wparam.0) {
-                    let _ = ctx
-                        .event_tx
-                        .send(ShellEvent::EnvGuard(EnvGuardEvent::SessionStateChanged(
-                            state,
-                        )));
+                    let _ = ctx.event_tx.send(ShellEvent::EnvGuard(
+                        EnvGuardEvent::SessionStateChanged(state),
+                    ));
                     // 解锁后若处于完全替换模式，自动重申隐藏原生任务栏，实现锁屏自愈
                     #[cfg(feature = "taskbar")]
                     if state == SessionState::Unlocked && ctx.config.mode == ShellMode::Replace {
@@ -1057,9 +1075,11 @@ unsafe extern "system" fn host_wnd_proc(
                         Err(_) => Vec::new(),
                     };
                     for raw in dead {
-                        let _ = ctx
-                            .event_tx
-                            .send(ShellEvent::Taskbar(TaskbarEvent::WindowDestroyed { hwnd: raw }));
+                        let _ =
+                            ctx.event_tx
+                                .send(ShellEvent::Taskbar(TaskbarEvent::WindowDestroyed {
+                                    hwnd: raw,
+                                }));
                     }
                 }
                 return LRESULT(0);
@@ -1109,9 +1129,9 @@ unsafe extern "system" fn host_wnd_proc(
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                         );
                     }
-                    let _ = ctx
-                        .event_tx
-                        .send(ShellEvent::EnvGuard(EnvGuardEvent::ExplorerRestartSelfHealed));
+                    let _ = ctx.event_tx.send(ShellEvent::EnvGuard(
+                        EnvGuardEvent::ExplorerRestartSelfHealed,
+                    ));
                 }
             }
             _ => {}
@@ -1192,9 +1212,9 @@ unsafe extern "system" fn win_event_hook_proc(
                     })
                     .unwrap_or(false);
                 if was_known {
-                    let _ = ctx.event_tx.send(ShellEvent::Menu(MenuEvent::PopupClosed {
-                        menu_hwnd: raw,
-                    }));
+                    let _ = ctx
+                        .event_tx
+                        .send(ShellEvent::Menu(MenuEvent::PopupClosed { menu_hwnd: raw }));
                 }
             }
         }
@@ -1203,21 +1223,20 @@ unsafe extern "system" fn win_event_hook_proc(
             check_fullscreen(&ctx);
             #[cfg(feature = "taskbar")]
             if is_taskbar_eligible_window(hwnd) {
-                let _ = ctx.event_tx.send(ShellEvent::Taskbar(
-                    TaskbarEvent::WindowActivated {
+                let _ = ctx
+                    .event_tx
+                    .send(ShellEvent::Taskbar(TaskbarEvent::WindowActivated {
                         hwnd: hwnd_to_usize(hwnd),
-                    },
-                ));
+                    }));
             }
         }
-        EVENT_OBJECT_CREATE_ID | EVENT_OBJECT_SHOW_ID => {
+        EVENT_OBJECT_CREATE_ID | EVENT_OBJECT_SHOW_ID =>
+        {
             #[cfg(feature = "taskbar")]
             if is_taskbar_eligible_window(hwnd) {
                 let raw = hwnd_to_usize(hwnd);
                 let is_newly_tracked = match ctx.tracked_windows.lock() {
-                    Ok(mut map) => map
-                        .insert(raw, get_window_title(hwnd))
-                        .is_none(),
+                    Ok(mut map) => map.insert(raw, get_window_title(hwnd)).is_none(),
                     Err(_) => false,
                 };
                 if is_newly_tracked {
@@ -1269,12 +1288,12 @@ unsafe extern "system" fn win_event_hook_proc(
                     Err(_) => false,
                 };
                 if changed {
-                    let _ = ctx
-                        .event_tx
-                        .send(ShellEvent::Taskbar(TaskbarEvent::WindowTitleChanged {
-                            hwnd: raw,
-                            title,
-                        }));
+                    let _ =
+                        ctx.event_tx
+                            .send(ShellEvent::Taskbar(TaskbarEvent::WindowTitleChanged {
+                                hwnd: raw,
+                                title,
+                            }));
                 }
             }
         }
@@ -1315,14 +1334,16 @@ fn sync_appbars(ctx: &PumpSharedContext) {
 
     // 显示器布局变化事件（忽略 work_area：AppBar 自己会改变它，否则会无限自触发）
     let key = |m: &MonitorInfo| (m.id, m.rect, m.dpi, m.is_primary, m.device_name.clone());
-    let changed = st.monitors.len() != mons.len()
-        || st.monitors.iter().map(key).ne(mons.iter().map(key));
+    let changed =
+        st.monitors.len() != mons.len() || st.monitors.iter().map(key).ne(mons.iter().map(key));
     st.monitors = mons.clone();
     if changed {
         st.failed.clear();
         let _ = ctx
             .event_tx
-            .send(ShellEvent::Taskbar(TaskbarEvent::MonitorsChanged(mons.clone())));
+            .send(ShellEvent::Taskbar(TaskbarEvent::MonitorsChanged(
+                mons.clone(),
+            )));
     }
 
     if !ctx.config.enable_appbar {
@@ -1349,9 +1370,11 @@ fn sync_appbars(ctx: &PumpSharedContext) {
         // 第三方 AppBar：先清掉已经不存在的（崩溃/被杀不会发 ABM_REMOVE），再把它们占用的位置并入下面的规划
         let clients = prune_clients(ctx);
         // 用户切换了"自动隐藏"：explorer 重写了工作区，旧记录作废（见字段说明）
-        let docked_now = mons
-            .iter()
-            .any(|m| natives.iter().any(|r| crate::monitor::native_strip_of(m.rect, *r).is_some()));
+        let docked_now = mons.iter().any(|m| {
+            natives
+                .iter()
+                .any(|r| crate::monitor::native_strip_of(m.rect, *r).is_some())
+        });
         if !st.work_area.is_empty() && st.work_area_native_docked != Some(docked_now) {
             st.work_area.clear();
             st.work_area_native_docked = None;
@@ -1366,12 +1389,18 @@ fn sync_appbars(ctx: &PumpSharedContext) {
                 Some(edits) => crate::monitor::undo_edits(m.rect, current, edits),
                 None => current,
             };
-            let native = natives.iter().find_map(|r| crate::monitor::native_strip_of(m.rect, *r));
+            let native = natives
+                .iter()
+                .find_map(|r| crate::monitor::native_strip_of(m.rect, *r));
             let thickness_px = crate::monitor::dip_to_px(thickness, m.dpi);
             let plan = plan_replace_work_area(m.rect, base, edge, thickness_px, native);
             let want = plan.new_work_area.unwrap_or(base);
             // 第三方 AppBar 占用的位置（它们的矩形是从显示器边缘算起、已经叠在我们的条之外）并入工作区
-            let want = crate::appbar_host::apply_clients(m.rect, want, client_extents(&clients, m.rect, None));
+            let want = crate::appbar_host::apply_clients(
+                m.rect,
+                want,
+                client_extents(&clients, m.rect, None),
+            );
 
             // 当前值与想要的值不同才动手；设置后读回系统实际生效的值（可能被系统微调）
             let mut final_wa = current;
@@ -1387,7 +1416,9 @@ fn sync_appbars(ctx: &PumpSharedContext) {
                     Err(e) => {
                         let _ = ctx.event_tx.send(ShellEvent::Warning {
                             code: WarningCode::WorkAreaNotApplied,
-                            message: format!("无法为自绘任务栏预留工作区：{e}。最大化窗口可能盖住自绘任务栏"),
+                            message: format!(
+                                "无法为自绘任务栏预留工作区：{e}。最大化窗口可能盖住自绘任务栏"
+                            ),
                         });
                     }
                 }
@@ -1397,7 +1428,10 @@ fn sync_appbars(ctx: &PumpSharedContext) {
             let new_rec = if edits.is_empty() {
                 None
             } else {
-                Some(crate::guard::WorkAreaRecord { monitor: m.rect, edits })
+                Some(crate::guard::WorkAreaRecord {
+                    monitor: m.rect,
+                    edits,
+                })
             };
             if st.work_area.get(&m.id) != new_rec.as_ref() {
                 match new_rec {
@@ -1605,14 +1639,22 @@ fn handle_shell_hook(ctx: &PumpSharedContext, code: usize, hwnd_raw: usize) {
                     if !is_taskbar_eligible_window(hwnd) {
                         return;
                     }
-                    map.insert(hwnd_raw, FlashState { last_flash: now, redraw_at: None });
+                    map.insert(
+                        hwnd_raw,
+                        FlashState {
+                            last_flash: now,
+                            redraw_at: None,
+                        },
+                    );
                 }
             }
             drop(map);
-            let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
-                hwnd: hwnd_raw,
-                flashing: true,
-            }));
+            let _ = ctx
+                .event_tx
+                .send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
+                    hwnd: hwnd_raw,
+                    flashing: true,
+                }));
             return;
         }
         hshell::REDRAW => {
@@ -1630,10 +1672,12 @@ fn handle_shell_hook(ctx: &PumpSharedContext, code: usize, hwnd_raw: usize) {
     };
     drop(map);
     if ended {
-        let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
-            hwnd: hwnd_raw,
-            flashing: false,
-        }));
+        let _ = ctx
+            .event_tx
+            .send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
+                hwnd: hwnd_raw,
+                flashing: false,
+            }));
     }
 }
 
@@ -1646,8 +1690,12 @@ fn expire_flashing(ctx: &PumpSharedContext) {
             let dead: Vec<usize> = map
                 .iter()
                 .filter(|(_, st)| {
-                    let after_redraw = st.redraw_at.is_some_and(|t| now.duration_since(t) >= FLASH_END_GRACE);
-                    let stale = now.duration_since(st.last_flash.max(st.redraw_at.unwrap_or(st.last_flash))) >= FLASH_STALE;
+                    let after_redraw = st
+                        .redraw_at
+                        .is_some_and(|t| now.duration_since(t) >= FLASH_END_GRACE);
+                    let stale = now
+                        .duration_since(st.last_flash.max(st.redraw_at.unwrap_or(st.last_flash)))
+                        >= FLASH_STALE;
                     after_redraw || stale
                 })
                 .map(|(k, _)| *k)
@@ -1660,10 +1708,12 @@ fn expire_flashing(ctx: &PumpSharedContext) {
         Err(_) => return,
     };
     for hwnd in expired {
-        let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
-            hwnd,
-            flashing: false,
-        }));
+        let _ = ctx
+            .event_tx
+            .send(ShellEvent::Taskbar(TaskbarEvent::WindowFlashing {
+                hwnd,
+                flashing: false,
+            }));
     }
 }
 /// 按两个来源（`ABN_FULLSCREENAPP`、几何检测）的并集上报全屏状态，只在变化时发事件
@@ -1680,7 +1730,10 @@ fn publish_fullscreen(ctx: &PumpSharedContext) {
     fs.reported = now;
     drop(fs);
     let ev = match now {
-        Some(id) => EnvGuardEvent::FullscreenAppChanged { is_fullscreen: true, monitor_id: id },
+        Some(id) => EnvGuardEvent::FullscreenAppChanged {
+            is_fullscreen: true,
+            monitor_id: id,
+        },
         None => EnvGuardEvent::FullscreenAppChanged {
             is_fullscreen: false,
             monitor_id: prev.unwrap_or(0),
@@ -1766,7 +1819,10 @@ fn write_back_shared(m: &crate::appbar_host::WireMsg, edge_abe: u32, rc: ScreenR
         return;
     }
     let p = unsafe {
-        windows::Win32::UI::Shell::SHLockShared(windows::Win32::Foundation::HANDLE(m.shared as *mut _), m.pid)
+        windows::Win32::UI::Shell::SHLockShared(
+            windows::Win32::Foundation::HANDLE(m.shared as *mut _),
+            m.pid,
+        )
     } as *mut u8;
     if p.is_null() {
         return;
@@ -1795,7 +1851,8 @@ fn client_extents(
         }
         if let Some(r) = c.rect {
             let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-            if cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom {
+            if cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom
+            {
                 ext.set_max(c.edge, crate::appbar_host::extent_of(monitor, c.edge, r));
             }
         }
@@ -1809,7 +1866,10 @@ fn own_extents(ctx: &PumpSharedContext, mon: &MonitorInfo) -> crate::appbar_host
     let mut e = crate::appbar_host::Extents::default();
     if let Ok(st) = ctx.appbar.try_lock() {
         if let Some(strip) = st.vacated.get(&mon.id) {
-            e.set_max(st.edge, crate::appbar_host::extent_of(mon.rect, st.edge, *strip));
+            e.set_max(
+                st.edge,
+                crate::appbar_host::extent_of(mon.rect, st.edge, *strip),
+            );
         }
     }
     e
@@ -1819,12 +1879,21 @@ fn own_extents(ctx: &PumpSharedContext, mon: &MonitorInfo) -> crate::appbar_host
 #[cfg(feature = "taskbar")]
 fn notify_clients(ctx: &PumpSharedContext, except: Option<usize>, abn: u32, lparam: isize) {
     let list: Vec<(usize, u32)> = match ctx.appbar_clients.lock() {
-        Ok(g) => g.iter().filter(|c| Some(c.hwnd) != except && c.callback != 0).map(|c| (c.hwnd, c.callback)).collect(),
+        Ok(g) => g
+            .iter()
+            .filter(|c| Some(c.hwnd) != except && c.callback != 0)
+            .map(|c| (c.hwnd, c.callback))
+            .collect(),
         Err(_) => return,
     };
     for (hwnd, cb) in list {
         unsafe {
-            let _ = PostMessageW(Some(usize_to_hwnd(hwnd)), cb, WPARAM(abn as usize), LPARAM(lparam));
+            let _ = PostMessageW(
+                Some(usize_to_hwnd(hwnd)),
+                cb,
+                WPARAM(abn as usize),
+                LPARAM(lparam),
+            );
         }
     }
 }
@@ -1847,11 +1916,13 @@ fn prune_clients(ctx: &PumpSharedContext) -> Vec<crate::appbar_host::Client> {
         Err(_) => return Vec::new(),
     };
     for c in &gone {
-        let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::ExternalAppBarChanged {
-            hwnd: c.hwnd,
-            edge: c.edge,
-            rect: None,
-        }));
+        let _ = ctx
+            .event_tx
+            .send(ShellEvent::Taskbar(TaskbarEvent::ExternalAppBarChanged {
+                hwnd: c.hwnd,
+                edge: c.edge,
+                rect: None,
+            }));
     }
     if gone.iter().any(|c| c.rect.is_some()) {
         notify_clients(ctx, None, windows::Win32::UI::Shell::ABN_POSCHANGED, 0);
@@ -1862,11 +1933,13 @@ fn prune_clients(ctx: &PumpSharedContext) -> Vec<crate::appbar_host::Client> {
 /// 处理 `SHAppBarMessage` 发来的 `WM_COPYDATA`（`dwData == 0`）。返回值就是 `SHAppBarMessage` 的返回值。
 #[cfg(feature = "taskbar")]
 fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT) -> LRESULT {
-    use crate::appbar_host::{abe_from_edge, edge_from_abe, parse_wire, place_appbar, Client, Extents};
+    use crate::appbar_host::{
+        abe_from_edge, edge_from_abe, parse_wire, place_appbar, Client, Extents,
+    };
     use windows::Win32::UI::Shell::{
-        ABM_ACTIVATE, ABM_GETAUTOHIDEBAR, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABM_GETTASKBARPOS, ABM_NEW,
-        ABM_QUERYPOS, ABM_REMOVE, ABM_SETAUTOHIDEBAR, ABM_SETAUTOHIDEBAREX, ABM_SETPOS, ABM_SETSTATE,
-        ABM_WINDOWPOSCHANGED,
+        ABM_ACTIVATE, ABM_GETAUTOHIDEBAR, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABM_GETTASKBARPOS,
+        ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETAUTOHIDEBAR, ABM_SETAUTOHIDEBAREX, ABM_SETPOS,
+        ABM_SETSTATE, ABM_WINDOWPOSCHANGED,
     };
     let cds = unsafe { &*cds_ptr };
     if cds.lpData.is_null() {
@@ -1875,13 +1948,19 @@ fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT
     let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
     let Some(m) = parse_wire(bytes) else {
         if std::env::var_os("WDK_DEBUG_COPYDATA").is_some() {
-            eprintln!("[appbar] 无法解析的报文 cbData={}（32 位调用方？目前不支持）", cds.cbData);
+            eprintln!(
+                "[appbar] 无法解析的报文 cbData={}（32 位调用方？目前不支持）",
+                cds.cbData
+            );
         }
         return LRESULT(0);
     };
     let hwnd_raw = m.hwnd as usize;
     if std::env::var_os("WDK_DEBUG_COPYDATA").is_some() {
-        eprintln!("[appbar] msg={} hwnd={hwnd_raw:#x} edge={} rc={:?}", m.message, m.edge, m.rc);
+        eprintln!(
+            "[appbar] msg={} hwnd={hwnd_raw:#x} edge={} rc={:?}",
+            m.message, m.edge, m.rc
+        );
     }
 
     // explorer 自己的任务栏窗口发来的注册/定位不是"第三方 AppBar"：Replace 下我们的宿主窗口类名也是 `Shell_TrayWnd`，
@@ -1935,14 +2014,18 @@ fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT
         }
         ABM_REMOVE => {
             let removed = ctx.appbar_clients.lock().ok().and_then(|mut g| {
-                g.iter().position(|c| c.hwnd == hwnd_raw).map(|i| g.remove(i))
+                g.iter()
+                    .position(|c| c.hwnd == hwnd_raw)
+                    .map(|i| g.remove(i))
             });
             if let Some(c) = removed {
-                let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::ExternalAppBarChanged {
-                    hwnd: c.hwnd,
-                    edge: c.edge,
-                    rect: None,
-                }));
+                let _ =
+                    ctx.event_tx
+                        .send(ShellEvent::Taskbar(TaskbarEvent::ExternalAppBarChanged {
+                            hwnd: c.hwnd,
+                            edge: c.edge,
+                            rect: None,
+                        }));
                 if c.rect.is_some() {
                     sync_appbars(ctx);
                     notify_clients(ctx, Some(hwnd_raw), ABN_POSCHANGED, 0);
@@ -1961,7 +2044,12 @@ fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT
             let clients = prune_clients(ctx);
             let mut others: Extents = own_extents(ctx, &mon);
             let theirs = client_extents(&clients, mon.rect, Some(hwnd_raw));
-            for e in [AppBarEdge::Top, AppBarEdge::Bottom, AppBarEdge::Left, AppBarEdge::Right] {
+            for e in [
+                AppBarEdge::Top,
+                AppBarEdge::Bottom,
+                AppBarEdge::Left,
+                AppBarEdge::Right,
+            ] {
                 others.set_max(e, theirs.get(e));
             }
             let placed = place_appbar(mon.rect, edge, m.rc, others);
@@ -1982,11 +2070,13 @@ fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT
                     })
                     .unwrap_or(false);
                 if changed {
-                    let _ = ctx.event_tx.send(ShellEvent::Taskbar(TaskbarEvent::ExternalAppBarChanged {
-                        hwnd: hwnd_raw,
-                        edge,
-                        rect: Some(placed),
-                    }));
+                    let _ = ctx.event_tx.send(ShellEvent::Taskbar(
+                        TaskbarEvent::ExternalAppBarChanged {
+                            hwnd: hwnd_raw,
+                            edge,
+                            rect: Some(placed),
+                        },
+                    ));
                     sync_appbars(ctx);
                     notify_clients(ctx, Some(hwnd_raw), ABN_POSCHANGED, 0);
                 }
@@ -1995,9 +2085,14 @@ fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT
         }
         ABM_GETTASKBARPOS => {
             // 告诉调用方"任务栏"（也就是我们自己的条）在哪：主显示器上的条带
-            let primary = enumerate_monitors().ok().and_then(|v| v.into_iter().find(|m| m.is_primary));
+            let primary = enumerate_monitors()
+                .ok()
+                .and_then(|v| v.into_iter().find(|m| m.is_primary));
             let strip = primary.and_then(|p| {
-                ctx.appbar.try_lock().ok().and_then(|st| st.vacated.get(&p.id).map(|r| (st.edge, *r)))
+                ctx.appbar
+                    .try_lock()
+                    .ok()
+                    .and_then(|st| st.vacated.get(&p.id).map(|r| (st.edge, *r)))
             });
             match strip {
                 Some((edge, rect)) => {
@@ -2008,7 +2103,9 @@ fn handle_appbar_message(ctx: &PumpSharedContext, cds_ptr: *const COPYDATASTRUCT
             }
         }
         // 与真实系统一致：没有自动隐藏的 AppBar，也不支持把它设为自动隐藏（返回 FALSE，调用方应退回普通 AppBar）
-        ABM_GETAUTOHIDEBAR | ABM_GETAUTOHIDEBAREX | ABM_SETAUTOHIDEBAR | ABM_SETAUTOHIDEBAREX => LRESULT(0),
+        ABM_GETAUTOHIDEBAR | ABM_GETAUTOHIDEBAREX | ABM_SETAUTOHIDEBAR | ABM_SETAUTOHIDEBAREX => {
+            LRESULT(0)
+        }
         // 任务栏状态：我们没有"自动隐藏/始终置顶"这类设置，返回 0（实测真实 explorer 在本机也返回 0）
         ABM_GETSTATE => LRESULT(0),
         ABM_SETSTATE => LRESULT(0),
@@ -2030,8 +2127,11 @@ fn release_work_areas(ctx: &PumpSharedContext) {
     // 记录里的改动是旧状态下的，不能撤销
     let docked_now = enumerate_monitors().map(|mons| {
         let natives = crate::taskbar::native_taskbar_rects();
-        mons.iter()
-            .any(|m| natives.iter().any(|r| crate::monitor::native_strip_of(m.rect, *r).is_some()))
+        mons.iter().any(|m| {
+            natives
+                .iter()
+                .any(|r| crate::monitor::native_strip_of(m.rect, *r).is_some())
+        })
     });
     if docked_now.ok() == st.work_area_native_docked {
         if let Ok(mons) = enumerate_monitors() {

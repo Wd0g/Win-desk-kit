@@ -1,4 +1,4 @@
-﻿//! `win-desk-kit` 无头桌面外壳实时检视器示例
+//! `win-desk-kit` 无头桌面外壳实时检视器示例
 //!
 //! 运行方式：
 //! - 默认安全叠加模式（不隐藏原生任务栏，实时打印窗口、托盘与 `#32768` 菜单拦截事件）：
@@ -50,7 +50,10 @@ fn main() -> ShellResult<()> {
     println!("=========================================================");
 
     let (host, events) = ShellHost::start(config)?;
-    println!("[Host] 后台消息泵已启动, host_hwnd = {:#x}", host.host_hwnd());
+    println!(
+        "[Host] 后台消息泵已启动, host_hwnd = {:#x}",
+        host.host_hwnd()
+    );
 
     #[cfg(feature = "taskbar")]
     {
@@ -95,4 +98,3 @@ fn main() -> ShellResult<()> {
     println!("[Shutdown] 已安全退出。");
     Ok(())
 }
-

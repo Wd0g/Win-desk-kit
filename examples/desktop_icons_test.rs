@@ -1,4 +1,4 @@
-﻿//! 桌面图标读写实测（`desktop_icon_layout` / `move_desktop_icon`）。
+//! 桌面图标读写实测（`desktop_icon_layout` / `move_desktop_icon`）。
 //!
 //! 会**临时移动**桌面上的一个图标再还原。为防测试中途崩溃，原始位置先写入临时文件，
 //! 并用 Drop 守卫保证还原；若这个文件还在，说明上次没有还原成功，下次运行会先还原。
@@ -21,7 +21,10 @@ fn backup_path() -> std::path::PathBuf {
 }
 
 fn save_backup(icons: &[DesktopIcon]) {
-    let text: String = icons.iter().map(|i| format!("{}\t{}\t{}\n", i.name, i.x, i.y)).collect();
+    let text: String = icons
+        .iter()
+        .map(|i| format!("{}\t{}\t{}\n", i.name, i.x, i.y))
+        .collect();
     let _ = std::fs::write(backup_path(), text);
 }
 
@@ -43,7 +46,10 @@ impl Drop for RestoreOnDrop {
         if failed == 0 {
             let _ = std::fs::remove_file(backup_path());
         } else {
-            eprintln!("警告：{failed} 个图标未能还原，原始位置保存在 {}", backup_path().display());
+            eprintln!(
+                "警告：{failed} 个图标未能还原，原始位置保存在 {}",
+                backup_path().display()
+            );
         }
     }
 }
@@ -57,7 +63,11 @@ fn main() {
             .lines()
             .filter_map(|l| {
                 let mut p = l.split('\t');
-                Some(DesktopIcon { name: p.next()?.to_string(), x: p.next()?.parse().ok()?, y: p.next()?.parse().ok()? })
+                Some(DesktopIcon {
+                    name: p.next()?.to_string(),
+                    x: p.next()?.parse().ok()?,
+                    y: p.next()?.parse().ok()?,
+                })
             })
             .collect();
         println!("发现上次未还原的备份，先还原 {} 个图标", old.len());
@@ -77,7 +87,12 @@ fn main() {
     check(
         "读取桌面布局",
         !layout.icons.is_empty(),
-        format!("{} 个图标；自动排列={}；网格对齐={}", layout.icons.len(), layout.auto_arrange, layout.snap_to_grid),
+        format!(
+            "{} 个图标；自动排列={}；网格对齐={}",
+            layout.icons.len(),
+            layout.auto_arrange,
+            layout.snap_to_grid
+        ),
     );
     // 只打印前几个图标，避免把用户桌面完整内容铺在输出里
     for i in layout.icons.iter().take(3) {
@@ -100,10 +115,22 @@ fn main() {
         if !same_set {
             let a = key(&layout.icons);
             let b = key(&again);
-            for x in a.iter().filter(|x| !b.contains(x)).take(5) { println!("   第一次有、第二次没有: {x:?}"); }
-            for x in b.iter().filter(|x| !a.contains(x)).take(5) { println!("   第二次有、第一次没有: {x:?}"); }
+            for x in a.iter().filter(|x| !b.contains(x)).take(5) {
+                println!("   第一次有、第二次没有: {x:?}");
+            }
+            for x in b.iter().filter(|x| !a.contains(x)).take(5) {
+                println!("   第二次有、第一次没有: {x:?}");
+            }
         }
-        check("再读一次内容一致（读取不改变状态）", same_set, format!("{} vs {} 个；顺序相同={same_order}", layout.icons.len(), again.len()));
+        check(
+            "再读一次内容一致（读取不改变状态）",
+            same_set,
+            format!(
+                "{} vs {} 个；顺序相同={same_order}",
+                layout.icons.len(),
+                again.len()
+            ),
+        );
     }
 
     if readonly {
@@ -113,7 +140,11 @@ fn main() {
 
     // 不存在的图标
     let r = move_desktop_icon("这个图标不存在-wdk", 0, 0);
-    check("移动不存在的图标 -> InvalidConfig", matches!(r, Err(ShellError::InvalidConfig(_))), format!("{r:?}"));
+    check(
+        "移动不存在的图标 -> InvalidConfig",
+        matches!(r, Err(ShellError::InvalidConfig(_))),
+        format!("{r:?}"),
+    );
 
     if layout.auto_arrange {
         let r = move_desktop_icon(&layout.icons[0].name, 200, 200);
@@ -139,22 +170,36 @@ fn main() {
             check(
                 "移动后位置明显改变",
                 dx >= 150 || dy >= 150,
-                format!("{:?}: ({}, {}) -> ({}, {})，请求 ({tx}, {ty})", target.name, target.x, target.y, moved.x, moved.y),
+                format!(
+                    "{:?}: ({}, {}) -> ({}, {})，请求 ({tx}, {ty})",
+                    target.name, target.x, target.y, moved.x, moved.y
+                ),
             );
             let tol = if layout.snap_to_grid { 80 } else { 2 };
             check(
-                if layout.snap_to_grid { "实际位置接近请求位置（网格吸附，容差 80）" } else { "实际位置等于请求位置（容差 2）" },
+                if layout.snap_to_grid {
+                    "实际位置接近请求位置（网格吸附，容差 80）"
+                } else {
+                    "实际位置等于请求位置（容差 2）"
+                },
                 (moved.x - tx).abs() <= tol && (moved.y - ty).abs() <= tol,
                 format!("偏差 ({}, {})", moved.x - tx, moved.y - ty),
             );
             // 其他图标没被动
             let after = desktop_icon_layout().unwrap();
-            let others_same = layout
-                .icons
-                .iter()
-                .skip(1)
-                .all(|o| after.icons.iter().find(|a| a.name == o.name).map(|a| (a.x, a.y)) == Some((o.x, o.y)));
-            check("其他图标位置没有变化", others_same && after.icons.len() == layout.icons.len(), format!("{} 个", after.icons.len()));
+            let others_same = layout.icons.iter().skip(1).all(|o| {
+                after
+                    .icons
+                    .iter()
+                    .find(|a| a.name == o.name)
+                    .map(|a| (a.x, a.y))
+                    == Some((o.x, o.y))
+            });
+            check(
+                "其他图标位置没有变化",
+                others_same && after.icons.len() == layout.icons.len(),
+                format!("{} 个", after.icons.len()),
+            );
         }
         Err(e) => check("移动图标", false, e),
     }
@@ -162,8 +207,19 @@ fn main() {
     // 显式还原并核对（Drop 守卫是兜底）
     let failed = restore_from(&layout.icons);
     let end = desktop_icon_layout().unwrap();
-    check("还原后全部图标回到原位置", failed == 0 && end.icons == layout.icons, format!("还原失败 {failed} 个"));
+    check(
+        "还原后全部图标回到原位置",
+        failed == 0 && end.icons == layout.icons,
+        format!("还原失败 {failed} 个"),
+    );
 
     let fails = unsafe { FAILS };
-    println!("\n{}", if fails == 0 { "ALL PASS".to_string() } else { format!("{fails} FAILED") });
+    println!(
+        "\n{}",
+        if fails == 0 {
+            "ALL PASS".to_string()
+        } else {
+            format!("{fails} FAILED")
+        }
+    );
 }

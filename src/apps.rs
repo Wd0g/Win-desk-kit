@@ -1,4 +1,4 @@
-﻿//! 模块 7：应用目录（开始菜单所需的数据）(`apps`)
+//! 模块 7：应用目录（开始菜单所需的数据）(`apps`)
 //!
 //! 开始菜单需要的"所有应用"数据：枚举已安装应用（包括传统 Win32 程序与 UWP/打包应用）、取图标、启动、搜索。
 //! 数据源是 Shell 的虚拟文件夹 `shell:AppsFolder`（`FOLDERID_AppsFolder`），与系统开始菜单"所有应用"同源。
@@ -54,7 +54,7 @@ unsafe fn take_pwstr(p: windows::core::PWSTR) -> String {
 /// 调用较慢（实测数百 ms 量级，取决于安装的应用数量），不要放在 UI 线程里每帧调用；结果可以缓存。
 pub fn list_apps() -> ShellResult<Vec<AppEntry>> {
     use windows::Win32::UI::Shell::{
-        IEnumShellItems, IShellItem, SHGetKnownFolderItem, BHID_EnumItems, FOLDERID_AppsFolder,
+        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem,
         KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
     };
     let _com = ComGuard::enter();
@@ -73,7 +73,10 @@ pub fn list_apps() -> ShellResult<Vec<AppEntry>> {
                 break;
             }
             for item in batch.iter().flatten() {
-                let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).map(|p| take_pwstr(p)).unwrap_or_default();
+                let name = item
+                    .GetDisplayName(SIGDN_NORMALDISPLAY)
+                    .map(|p| take_pwstr(p))
+                    .unwrap_or_default();
                 let id = item
                     .GetDisplayName(SIGDN_PARENTRELATIVEPARSING)
                     .map(|p| take_pwstr(p))
@@ -106,10 +109,15 @@ pub fn app_icon(app_id: &str, size: u32) -> ShellResult<RgbaIcon> {
     let _com = ComGuard::enter();
     let path = crate::win32_utils::to_wide_null(&apps_folder_path(app_id));
     unsafe {
-        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)
-            .map_err(|e| ShellError::from_win32("SHCreateItemFromParsingName(AppsFolder)", e))?;
+        let factory: IShellItemImageFactory =
+            SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).map_err(|e| {
+                ShellError::from_win32("SHCreateItemFromParsingName(AppsFolder)", e)
+            })?;
         let hbm = factory
-            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+            .GetImage(
+                SIZE { cx: size, cy: size },
+                SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+            )
             .map_err(|e| ShellError::from_win32("IShellItemImageFactory::GetImage", e))?;
         let icon = crate::win32_utils::rasterize_hbitmap_to_rgba(hbm);
         let _ = DeleteObject(HGDIOBJ(hbm.0));
@@ -137,7 +145,8 @@ pub fn launch_app(app_id: &str) -> ShellResult<()> {
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| ShellError::from_win32("ShellExecuteExW(AppsFolder)", e))
+    unsafe { ShellExecuteExW(&mut info) }
+        .map_err(|e| ShellError::from_win32("ShellExecuteExW(AppsFolder)", e))
 }
 
 /// 在应用列表里搜索（纯函数）。按相关度排序，最多返回 `limit` 条；`query` 为空时返回空。
@@ -185,7 +194,10 @@ mod tests {
     use super::*;
 
     fn app(n: &str) -> AppEntry {
-        AppEntry { name: n.into(), app_id: format!("id-{n}") }
+        AppEntry {
+            name: n.into(),
+            app_id: format!("id-{n}"),
+        }
     }
 
     #[test]
@@ -199,9 +211,22 @@ mod tests {
             app("字符映射表"),
             app("记事本"),
         ];
-        let names = |q: &str| search_apps(&apps, q, 10).iter().map(|a| a.name.as_str()).collect::<Vec<_>>();
+        let names = |q: &str| {
+            search_apps(&apps, q, 10)
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+        };
         // 完全相同 > 前缀 > 单词前缀 > 缩写 > 包含
-        assert_eq!(names("code"), vec!["code", "Code Blocks", "Visual Studio Code", "Barcode Scanner"]);
+        assert_eq!(
+            names("code"),
+            vec![
+                "code",
+                "Code Blocks",
+                "Visual Studio Code",
+                "Barcode Scanner"
+            ]
+        );
         // 缩写
         assert_eq!(names("vsc"), vec!["Visual Studio Code"]);
         // 不区分大小写，忽略首尾空白

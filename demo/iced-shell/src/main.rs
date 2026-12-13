@@ -46,16 +46,24 @@ fn main() -> iced::Result {
     let scale = m.dpi as f32 / 96.0;
 
     let config = ShellConfig::builder()
-        .mode(if replace { ShellMode::Replace } else { ShellMode::Enhance })
+        .mode(if replace {
+            ShellMode::Replace
+        } else {
+            ShellMode::Enhance
+        })
         .enable_appbar(true)
         .appbar_edge(AppBarEdge::Bottom)
         .appbar_thickness(BAR_DIP)
         .appbar_all_monitors(false)
         .intercept_native_menu(intercept_menu)
         .watchdog(true)
-        .watchdog_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/debug/win-desk-watchdog.exe"))
+        .watchdog_path(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/debug/win-desk-watchdog.exe"
+        ))
         .build();
-    let (host, rx) = ShellHost::start(config).expect("启动 ShellHost 失败（找不到看门狗？先在仓库根目录 cargo build）");
+    let (host, rx) = ShellHost::start(config)
+        .expect("启动 ShellHost 失败（找不到看门狗？先在仓库根目录 cargo build）");
     *EVENT_RX.lock().unwrap() = Some(rx);
     let host = Arc::new(host);
 
@@ -136,7 +144,9 @@ fn rgba_handle(i: &RgbaIcon) -> image::Handle {
 fn clean_label(s: &str) -> String {
     // 去掉助记符 & 与快捷键提示（\t 之后）
     let s = s.split('\t').next().unwrap_or(s);
-    s.replace("&&", "\u{0}").replace('&', "").replace('\u{0}', "&")
+    s.replace("&&", "\u{0}")
+        .replace('&', "")
+        .replace('\u{0}', "&")
 }
 
 impl Shell {
@@ -192,21 +202,29 @@ impl Shell {
     fn refresh_tray(&mut self) {
         use std::hash::{Hash, Hasher};
         self.tray = self.host.list_tray_icons();
-        self.tray_icons.retain(|k, _| self.tray.iter().any(|t| &t.key == k));
+        self.tray_icons
+            .retain(|k, _| self.tray.iter().any(|t| &t.key == k));
         for t in &self.tray {
             let Some(i) = &t.icon else { continue };
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (i.width, i.height, &i.rgba).hash(&mut h);
             let digest = h.finish();
-            let stale = self.tray_icons.get(&t.key).map(|(d, _)| *d != digest).unwrap_or(true);
+            let stale = self
+                .tray_icons
+                .get(&t.key)
+                .map(|(d, _)| *d != digest)
+                .unwrap_or(true);
             if stale {
-                self.tray_icons.insert(t.key.clone(), (digest, rgba_handle(i)));
+                self.tray_icons
+                    .insert(t.key.clone(), (digest, rgba_handle(i)));
             }
         }
     }
 
     fn tick_clock(&mut self) {
-        self.clock = chrono::Local::now().format("%H:%M:%S\n%Y/%m/%d").to_string();
+        self.clock = chrono::Local::now()
+            .format("%H:%M:%S\n%Y/%m/%d")
+            .to_string();
     }
 
     fn refresh_status(&mut self) {
@@ -217,24 +235,52 @@ impl Shell {
 
     fn apply_status(&mut self, ev: SysStatusEvent) {
         match ev {
-            SysStatusEvent::VolumeChanged { percent, is_muted, .. } => {
-                self.volume = if is_muted { "🔇 静音".into() } else { format!("🔊 {percent}%") }
-            }
-            SysStatusEvent::PowerChanged { ac_online, battery_percent, .. } => {
-                self.power = match battery_percent {
-                    Some(p) => format!("🔋 {p}%{}", if ac_online { " ⚡" } else { "" }),
-                    None => if ac_online { "⚡ 交流电".into() } else { "🔋 ?".into() },
+            SysStatusEvent::VolumeChanged {
+                percent, is_muted, ..
+            } => {
+                self.volume = if is_muted {
+                    "🔇 静音".into()
+                } else {
+                    format!("🔊 {percent}%")
                 }
             }
-            SysStatusEvent::NetworkChanged { is_connected, profile_name, .. } => {
+            SysStatusEvent::PowerChanged {
+                ac_online,
+                battery_percent,
+                ..
+            } => {
+                self.power = match battery_percent {
+                    Some(p) => format!("🔋 {p}%{}", if ac_online { " ⚡" } else { "" }),
+                    None => {
+                        if ac_online {
+                            "⚡ 交流电".into()
+                        } else {
+                            "🔋 ?".into()
+                        }
+                    }
+                }
+            }
+            SysStatusEvent::NetworkChanged {
+                is_connected,
+                profile_name,
+                ..
+            } => {
                 self.network = if is_connected {
                     format!("🌐 {}", profile_name.unwrap_or_else(|| "已连接".into()))
                 } else {
                     "🌐 未连接".into()
                 }
             }
-            SysStatusEvent::ImeStatusChanged { is_open, is_native_mode, .. } => {
-                self.ime = if is_open && is_native_mode { "中".into() } else { "英".into() }
+            SysStatusEvent::ImeStatusChanged {
+                is_open,
+                is_native_mode,
+                ..
+            } => {
+                self.ime = if is_open && is_native_mode {
+                    "中".into()
+                } else {
+                    "英".into()
+                }
             }
             _ => {}
         }
@@ -242,7 +288,9 @@ impl Shell {
 
     /// 按当前 bar_rect / 菜单展开高度，把 iced 窗口摆到正确的位置
     fn reposition(&self) -> Task<Msg> {
-        let Some(id) = self.win_id else { return Task::none() };
+        let Some(id) = self.win_id else {
+            return Task::none();
+        };
         if self.fullscreen {
             // 全屏应用占用屏幕：把条移到屏幕外而不是销毁
             return window::move_to(id, Point::new(-30000.0, -30000.0));
@@ -265,7 +313,13 @@ impl Shell {
             Some(m) => {
                 flatten_menu(&m.items)
                     .iter()
-                    .map(|(_, it)| if it.is_separator { MENU_SEP_DIP } else { MENU_ROW_DIP })
+                    .map(|(_, it)| {
+                        if it.is_separator {
+                            MENU_SEP_DIP
+                        } else {
+                            MENU_ROW_DIP
+                        }
+                    })
                     .sum::<f32>()
                     + 16.0
                     + 34.0
@@ -291,7 +345,12 @@ impl Shell {
                         let list = self.host.list_tray_icons();
                         if let Some(t) = list.iter().find(|t| t.tooltip.contains(kw.as_str())) {
                             let (x, y) = cursor_pos();
-                            let _ = self.host.click_tray_icon(&t.key, TrayClickAction::RightClick, x, y);
+                            let _ = self.host.click_tray_icon(
+                                &t.key,
+                                TrayClickAction::RightClick,
+                                x,
+                                y,
+                            );
                         }
                     }
                 }
@@ -327,7 +386,9 @@ impl Shell {
                 TaskbarEvent::WindowCreated(s) | TaskbarEvent::WindowStateChanged(s) => {
                     self.add_window(s);
                 }
-                TaskbarEvent::WindowDestroyed { hwnd } => self.windows.retain(|e| e.snap.hwnd != hwnd),
+                TaskbarEvent::WindowDestroyed { hwnd } => {
+                    self.windows.retain(|e| e.snap.hwnd != hwnd)
+                }
                 TaskbarEvent::WindowActivated { hwnd } => self.focused = Some(hwnd),
                 TaskbarEvent::WindowTitleChanged { hwnd, title } => {
                     if let Some(e) = self.windows.iter_mut().find(|e| e.snap.hwnd == hwnd) {
@@ -411,10 +472,18 @@ impl Shell {
             };
             col = col.push(row_el);
         }
-        let panel = container(col.padding(8)).style(container::rounded_box).width(Length::Fixed(MENU_WIDTH_DIP));
-        let close = button(text("✕")).on_press(Msg::CloseMenu).style(button::text);
-        row![Space::new().width(Length::Fill), column![close, panel], Space::new().width(Length::Fixed(8.0))]
-            .into()
+        let panel = container(col.padding(8))
+            .style(container::rounded_box)
+            .width(Length::Fixed(MENU_WIDTH_DIP));
+        let close = button(text("✕"))
+            .on_press(Msg::CloseMenu)
+            .style(button::text);
+        row![
+            Space::new().width(Length::Fill),
+            column![close, panel],
+            Space::new().width(Length::Fixed(8.0))
+        ]
+        .into()
     }
 
     fn view_bar(&self) -> Element<'_, Msg> {
@@ -438,7 +507,11 @@ impl Shell {
             let b = button(content)
                 .width(Length::Fixed(170.0))
                 .height(Length::Fill)
-                .style(if focused { button::primary } else { button::secondary })
+                .style(if focused {
+                    button::primary
+                } else {
+                    button::secondary
+                })
                 .on_press(Msg::Activate(e.snap.hwnd));
             apps = apps.push(b);
         }
@@ -453,7 +526,11 @@ impl Shell {
                     .on_press(Msg::TrayClick(t.key.clone(), TrayClickAction::LeftClick))
                     .on_right_press(Msg::TrayClick(t.key.clone(), TrayClickAction::RightClick));
                 let tip = t.tooltip.lines().next().unwrap_or("").to_string();
-                tray = tray.push(iced::widget::tooltip(icon, text(tip).size(12), iced::widget::tooltip::Position::Top));
+                tray = tray.push(iced::widget::tooltip(
+                    icon,
+                    text(tip).size(12),
+                    iced::widget::tooltip::Position::Top,
+                ));
             }
         }
 
@@ -466,19 +543,29 @@ impl Shell {
         .spacing(12)
         .align_y(iced::Alignment::Center);
 
-        let mut bar = row![].spacing(14).align_y(iced::Alignment::Center).padding([4, 10]);
+        let mut bar = row![]
+            .spacing(14)
+            .align_y(iced::Alignment::Center)
+            .padding([4, 10]);
         bar = bar.push(container(apps).width(Length::Fill));
         if let Some(w) = &self.warning {
             bar = bar.push(text(format!("⚠ {}", w.chars().take(40).collect::<String>())).size(12));
         }
         bar = bar.push(tray).push(status).push(text(&self.clock).size(12));
-        container(bar).height(Length::Fixed(BAR_DIP as f32)).width(Length::Fill).into()
+        container(bar)
+            .height(Length::Fixed(BAR_DIP as f32))
+            .width(Length::Fill)
+            .into()
     }
 }
 
 /// 把菜单树压平成 (缩进层级, 项) 列表，用于简单的纵向渲染
 fn flatten_menu(items: &[MenuItemSnapshot]) -> Vec<(usize, &MenuItemSnapshot)> {
-    fn go<'a>(items: &'a [MenuItemSnapshot], depth: usize, out: &mut Vec<(usize, &'a MenuItemSnapshot)>) {
+    fn go<'a>(
+        items: &'a [MenuItemSnapshot],
+        depth: usize,
+        out: &mut Vec<(usize, &'a MenuItemSnapshot)>,
+    ) {
         for it in items {
             out.push((depth, it));
             go(&it.children, depth + 1, out);
@@ -519,8 +606,3 @@ fn shell_event_stream() -> impl iced::futures::Stream<Item = Msg> {
         }
     })
 }
-
-
-
-
-

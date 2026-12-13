@@ -1,4 +1,4 @@
-﻿//! ShellHook 实测：任务栏按钮闪烁（`FlashWindowEx`）-> `TaskbarEvent::WindowFlashing`。
+//! ShellHook 实测：任务栏按钮闪烁（`FlashWindowEx`）-> `TaskbarEvent::WindowFlashing`。
 //!
 //! 自建一个普通窗口，让字符映射表抢走前台，再对自建窗口调用 `FlashWindowEx`（对前台窗口闪烁不会生效）。
 
@@ -95,10 +95,25 @@ fn main() -> ShellResult<()> {
     let hwnd = unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
         let class = w!("WdkFlashTest");
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() });
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: class,
+            ..Default::default()
+        });
         CreateWindowExW(
-            WINDOW_EX_STYLE(0), class, w!("wdk flash test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            200, 200, 400, 300, None, None, Some(hinst.into()), None,
+            WINDOW_EX_STYLE(0),
+            class,
+            w!("wdk flash test"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            200,
+            200,
+            400,
+            300,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
         )
         .unwrap()
     };
@@ -106,26 +121,50 @@ fn main() -> ShellResult<()> {
     let raw = hwnd.0 as usize;
 
     // 让别的程序抢走前台，否则对前台窗口闪烁不生效
-    let other = KillOnDrop(std::process::Command::new("charmap.exe").spawn().expect("charmap"));
+    let other = KillOnDrop(
+        std::process::Command::new("charmap.exe")
+            .spawn()
+            .expect("charmap"),
+    );
     pump(Duration::from_millis(2000));
     let fg = unsafe { GetForegroundWindow() };
-    check("前提：自建窗口不是前台窗口", fg != hwnd, format!("foreground={:#x}", fg.0 as usize));
+    check(
+        "前提：自建窗口不是前台窗口",
+        fg != hwnd,
+        format!("foreground={:#x}", fg.0 as usize),
+    );
     let _ = flashes(&rx, 100, raw);
 
     // 1. 开始闪烁
     flash(hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0);
     let evs = flashes(&rx, 1500, raw);
-    check("FlashWindowEx -> WindowFlashing{true}", evs.contains(&true), format!("{evs:?}"));
+    check(
+        "FlashWindowEx -> WindowFlashing{true}",
+        evs.contains(&true),
+        format!("{evs:?}"),
+    );
     // 闪烁期间系统交替发 FLASH（亮）/REDRAW（灭）；库必须把它们合并成 [true]，不能让 UI 的指示一闪一灭
-    check("整个闪烁期间只上报一次 true、没有 false 抖动", evs == vec![true], format!("{evs:?}"));
+    check(
+        "整个闪烁期间只上报一次 true、没有 false 抖动",
+        evs == vec![true],
+        format!("{evs:?}"),
+    );
     let more = flashes(&rx, 1500, raw);
-    check("继续闪烁 1.5 秒仍无新事件（不抖动）", more.is_empty(), format!("{more:?}"));
+    check(
+        "继续闪烁 1.5 秒仍无新事件（不抖动）",
+        more.is_empty(),
+        format!("{more:?}"),
+    );
 
     // 2. 停止闪烁
     let t_stop = Instant::now();
     flash(hwnd, FLASHW_STOP, 0);
     let evs = flashes(&rx, 4000, raw);
-    check("FLASHW_STOP -> WindowFlashing{false}（有 1.5~2.5 秒延迟）", evs == vec![false], format!("{evs:?}"));
+    check(
+        "FLASHW_STOP -> WindowFlashing{false}（有 1.5~2.5 秒延迟）",
+        evs == vec![false],
+        format!("{evs:?}"),
+    );
     let _ = t_stop;
 
     // 3. 再次闪烁，然后用激活窗口来结束
@@ -138,12 +177,25 @@ fn main() -> ShellResult<()> {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         let mk = |up: bool| INPUT {
             r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MENU, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_MENU,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    ..Default::default()
+                },
+            },
         };
         unsafe { SendInput(&[mk(false), mk(true)], std::mem::size_of::<INPUT>() as i32) };
     }
     let act = host.activate_window(raw);
-    println!("   activate_window -> {act:?}; 现在是前台: {}", unsafe { GetForegroundWindow() } == hwnd);
+    println!(
+        "   activate_window -> {act:?}; 现在是前台: {}",
+        unsafe { GetForegroundWindow() } == hwnd
+    );
     let mut got_at = None;
     let mut all = Vec::new();
     while t_act.elapsed() < Duration::from_millis(3000) {
@@ -170,6 +222,13 @@ fn main() -> ShellResult<()> {
     check("shutdown 正常", !host.is_running(), "");
 
     let fails = unsafe { FAILS };
-    println!("\n{}", if fails == 0 { "ALL PASS".to_string() } else { format!("{fails} FAILED") });
+    println!(
+        "\n{}",
+        if fails == 0 {
+            "ALL PASS".to_string()
+        } else {
+            format!("{fails} FAILED")
+        }
+    );
     Ok(())
 }

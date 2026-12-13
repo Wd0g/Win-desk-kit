@@ -1,4 +1,4 @@
-﻿//! 模块 2：第三方系统托盘 (`tray`)
+//! 模块 2：第三方系统托盘 (`tray`)
 //!
 //! 核心职责：
 //! 1. 接收并解析发往 `Shell_TrayWnd` 的 `WM_COPYDATA`（签名 `0x34753423`），兼容 V1~V4 协议与 32/64 位跨进程报文。
@@ -14,22 +14,20 @@ use std::sync::{Arc, RwLock};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::UI::Shell::{
-    NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIS_HIDDEN,
-};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::Shell::{
+    NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIM_SETFOCUS, NIM_SETVERSION, NIS_HIDDEN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, AllowSetForegroundWindow, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW,
-    SendNotifyMessageW, SetCursorPos, HICON, HWND_BROADCAST, WM_CONTEXTMENU,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
+    AllowSetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW,
+    RegisterWindowMessageW, SendNotifyMessageW, SetCursorPos, HICON, HWND_BROADCAST, SM_CXSCREEN,
+    SM_CYSCREEN, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
 };
 
 use crate::error::{ShellError, ShellResult};
-use crate::events::{
-    NotifyIconVersion, TrayClickAction, TrayEvent, TrayIconSnapshot, TrayItemKey,
-};
+use crate::events::{NotifyIconVersion, TrayClickAction, TrayEvent, TrayIconSnapshot, TrayItemKey};
 use crate::win32_utils::{
     from_wide_slice, is_valid_window, rasterize_hicon_to_rgba, to_wide_null, usize_to_hwnd,
 };
@@ -181,7 +179,10 @@ impl TrayRegistry {
     ///
     /// # Safety
     /// 调用方必须确保 `cds_ptr` 来自真实的 `WM_COPYDATA` `lParam` 或有效内存块。
-    pub unsafe fn handle_wm_copydata(&self, cds_ptr: *const COPYDATASTRUCT) -> Option<Vec<TrayEvent>> {
+    pub unsafe fn handle_wm_copydata(
+        &self,
+        cds_ptr: *const COPYDATASTRUCT,
+    ) -> Option<Vec<TrayEvent>> {
         if cds_ptr.is_null() {
             return None;
         }
@@ -234,9 +235,15 @@ impl TrayRegistry {
         } else {
             None
         };
-        let key = TrayItemKey { owner_hwnd: hwnd, uid, guid };
+        let key = TrayItemKey {
+            owner_hwnd: hwnd,
+            uid,
+            guid,
+        };
         let rect = self.icon_rect(&key)?;
-        let pack = |a: i32, b: i32| -> isize { ((a as i16 as u16) as isize) | (((b as i16 as u16) as isize) << 16) };
+        let pack = |a: i32, b: i32| -> isize {
+            ((a as i16 as u16) as isize) | (((b as i16 as u16) as isize) << 16)
+        };
         match code {
             1 => Some(pack(rect.left, rect.top)),
             2 => Some(pack(rect.width(), rect.height())),
@@ -278,7 +285,10 @@ impl TrayRegistry {
         // GUID 图标的 key 带 guid；请求里没带 guid 时按 (hwnd, uid) 宽松匹配
         let found = guard
             .keys()
-            .find(|k| *k == key || (key.guid.is_none() && k.owner_hwnd == key.owner_hwnd && k.uid == key.uid))
+            .find(|k| {
+                *k == key
+                    || (key.guid.is_none() && k.owner_hwnd == key.owner_hwnd && k.uid == key.uid)
+            })
             .cloned()?;
         if let Ok(r) = self.rects.read() {
             if let Some(rect) = r.get(&found) {
@@ -485,7 +495,10 @@ impl TrayRegistry {
         }
 
         // 只有较新的回调协议才有的消息：图标版本不够时明确失败，而不是假装发出去了
-        let v4_only = matches!(action, TrayClickAction::PopupOpen | TrayClickAction::PopupClose);
+        let v4_only = matches!(
+            action,
+            TrayClickAction::PopupOpen | TrayClickAction::PopupClose
+        );
         let v3_plus = matches!(action, TrayClickAction::KeySelect);
         let too_old = (v4_only && item.version != NotifyIconVersion::V4)
             || (v3_plus && matches!(item.version, NotifyIconVersion::V1));
@@ -512,7 +525,10 @@ impl TrayRegistry {
             // 把前台权限让给目标进程（它弹菜单/开窗口前会自己 SetForegroundWindow）。
             // 不替它把那个通常不可见的托盘窗口设为前台：那样会把焦点抢到看不见的窗口上。
             if is_pointer_click
-                || matches!(action, TrayClickAction::BalloonUserClick | TrayClickAction::KeySelect)
+                || matches!(
+                    action,
+                    TrayClickAction::BalloonUserClick | TrayClickAction::KeySelect
+                )
             {
                 let mut pid: u32 = item.process_id;
                 if pid == 0 {
@@ -539,7 +555,9 @@ impl TrayRegistry {
                 // 枚举是 non_exhaustive：未来新增的动作在这里显式拒绝，而不是静默什么都不做
                 #[allow(unreachable_patterns)]
                 _ => {
-                    return Err(ShellError::NotApplied(format!("暂不支持的托盘动作 {action:?}")));
+                    return Err(ShellError::NotApplied(format!(
+                        "暂不支持的托盘动作 {action:?}"
+                    )));
                 }
             };
 
@@ -560,12 +578,9 @@ impl TrayRegistry {
                 );
 
                 // 失败常见原因：目标进程是更高完整性级别（管理员），被 UIPI 拦截（ERROR_ACCESS_DENIED）
-                if let Err(e) = PostMessageW(
-                    Some(owner_hwnd),
-                    item.callback_message,
-                    wparam,
-                    lparam,
-                ) {
+                if let Err(e) =
+                    PostMessageW(Some(owner_hwnd), item.callback_message, wparam, lparam)
+                {
                     return Err(ShellError::from_win32(
                         "PostMessageW(托盘回调；目标可能是更高权限进程被 UIPI 拦截)",
                         e,
@@ -606,8 +621,3 @@ pub fn pack_notify_icon_params(
         }
     }
 }
-
-
-
-
-

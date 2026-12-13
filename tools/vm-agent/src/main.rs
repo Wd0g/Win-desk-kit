@@ -45,7 +45,11 @@ struct Resp {
 
 impl Resp {
     fn text(status: u16, s: &str) -> Self {
-        Resp { status, headers: vec![("Content-Type".into(), "text/plain; charset=utf-8".into())], body: s.as_bytes().to_vec() }
+        Resp {
+            status,
+            headers: vec![("Content-Type".into(), "text/plain; charset=utf-8".into())],
+            body: s.as_bytes().to_vec(),
+        }
     }
 }
 
@@ -57,7 +61,9 @@ fn percent_decode(s: &str) -> String {
         match b[i] {
             // 需要后面还有两个字符才可能是 %XX
             b'%' if i + 2 < b.len() => {
-                let h = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|x| u8::from_str_radix(x, 16).ok());
+                let h = std::str::from_utf8(&b[i + 1..i + 3])
+                    .ok()
+                    .and_then(|x| u8::from_str_radix(x, 16).ok());
                 if let Some(v) = h {
                     out.push(v);
                     i += 3;
@@ -109,13 +115,25 @@ fn read_request(stream: &TcpStream) -> std::io::Result<Req> {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
-    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     if len > MAX_BODY {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "body too large"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "body too large",
+        ));
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body)?;
-    Ok(Req { method, path, query, headers, body })
+    Ok(Req {
+        method,
+        path,
+        query,
+        headers,
+        body,
+    })
 }
 
 fn write_response(mut stream: &TcpStream, resp: Resp) {
@@ -126,7 +144,12 @@ fn write_response(mut stream: &TcpStream, resp: Resp) {
         404 => "Not Found",
         _ => "Error",
     };
-    let mut head = format!("HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n", resp.status, reason, resp.body.len());
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        resp.status,
+        reason,
+        resp.body.len()
+    );
     for (k, v) in &resp.headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -151,8 +174,12 @@ fn run_command(cmdline: &str, cwd: Option<&str>, timeout: Duration, visible: boo
     let start = Instant::now();
     let mut c = Command::new("cmd.exe");
     // `/s /c "<line>"`：/s 让 cmd 只剥掉最外层的一对引号，里面带引号、空格的路径原样保留
-    c.raw_arg("/s").raw_arg("/c").raw_arg(format!("\"{cmdline}\""));
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.raw_arg("/s")
+        .raw_arg("/c")
+        .raw_arg(format!("\"{cmdline}\""));
+    c.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(d) = cwd {
         c.current_dir(d);
     }
@@ -175,15 +202,22 @@ fn run_command(cmdline: &str, cwd: Option<&str>, timeout: Duration, visible: boo
         if start.elapsed() >= timeout {
             timed_out = true;
             // 整棵进程树一起杀（测试程序可能又起了子进程）
-            let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &child.id().to_string()]).creation_flags(CREATE_NO_WINDOW).output();
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &child.id().to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
             let _ = child.kill();
             let _ = child.wait();
             break None;
         }
         thread::sleep(Duration::from_millis(30));
     };
-    let stdout = out_rx.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
-    let stderr = err_rx.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
+    let stdout = out_rx
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap_or_default();
+    let stderr = err_rx
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap_or_default();
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
     let mut body = stdout.clone();
     body.extend_from_slice(&stderr);
@@ -192,7 +226,10 @@ fn run_command(cmdline: &str, cwd: Option<&str>, timeout: Duration, visible: boo
         headers: vec![
             ("X-Exit-Code".into(), code.to_string()),
             ("X-Timed-Out".into(), timed_out.to_string()),
-            ("X-Elapsed-Ms".into(), start.elapsed().as_millis().to_string()),
+            (
+                "X-Elapsed-Ms".into(),
+                start.elapsed().as_millis().to_string(),
+            ),
             ("X-Stdout-Len".into(), stdout.len().to_string()),
             ("Content-Type".into(), "application/octet-stream".into()),
         ],
@@ -205,8 +242,14 @@ fn screenshot_bmp() -> Result<Vec<u8>, String> {
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
     unsafe {
-        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
-        let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        let (x, y) = (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        );
+        let (w, h) = (
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        );
         if w <= 0 || h <= 0 {
             return Err("virtual screen size is 0".into());
         }
@@ -214,7 +257,17 @@ fn screenshot_bmp() -> Result<Vec<u8>, String> {
         let mem = CreateCompatibleDC(Some(hdc));
         let bmp = CreateCompatibleBitmap(hdc, w, h);
         let old = SelectObject(mem, bmp.into());
-        let blt = BitBlt(mem, 0, 0, w, h, Some(hdc), x, y, ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0));
+        let blt = BitBlt(
+            mem,
+            0,
+            0,
+            w,
+            h,
+            Some(hdc),
+            x,
+            y,
+            ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
+        );
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -228,13 +281,24 @@ fn screenshot_bmp() -> Result<Vec<u8>, String> {
             ..Default::default()
         };
         let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
-        let lines = GetDIBits(mem, bmp, 0, h as u32, Some(pixels.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+        let lines = GetDIBits(
+            mem,
+            bmp,
+            0,
+            h as u32,
+            Some(pixels.as_mut_ptr() as *mut _),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
         SelectObject(mem, old);
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem);
         ReleaseDC(None, hdc);
         if blt.is_err() || lines == 0 {
-            return Err(format!("BitBlt/GetDIBits failed (blt={:?}, lines={lines})", blt.err()));
+            return Err(format!(
+                "BitBlt/GetDIBits failed (blt={:?}, lines={lines})",
+                blt.err()
+            ));
         }
         let off = 14 + 40;
         let size = off + pixels.len();
@@ -262,9 +326,18 @@ fn handle(req: Req, token: &str) -> Resp {
         ("GET", "/ping") => Resp::text(200, "pong"),
         ("POST", "/run") => {
             let cmd = String::from_utf8_lossy(&req.body).into_owned();
-            let timeout = req.query.get("timeout").and_then(|v| v.parse::<u64>().ok()).unwrap_or(60);
+            let timeout = req
+                .query
+                .get("timeout")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(60);
             let visible = req.query.get("visible").map(|v| v == "1").unwrap_or(false);
-            run_command(&cmd, req.query.get("cwd").map(String::as_str), Duration::from_secs(timeout), visible)
+            run_command(
+                &cmd,
+                req.query.get("cwd").map(String::as_str),
+                Duration::from_secs(timeout),
+                visible,
+            )
         }
         ("PUT", "/file") => match req.query.get("path") {
             Some(p) => {
@@ -280,13 +353,21 @@ fn handle(req: Req, token: &str) -> Resp {
         },
         ("GET", "/file") => match req.query.get("path") {
             Some(p) => match std::fs::read(p) {
-                Ok(b) => Resp { status: 200, headers: vec![("Content-Type".into(), "application/octet-stream".into())], body: b },
+                Ok(b) => Resp {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+                    body: b,
+                },
                 Err(e) => Resp::text(404, &format!("read failed: {e}")),
             },
             None => Resp::text(400, "missing path"),
         },
         ("GET", "/screenshot") => match screenshot_bmp() {
-            Ok(b) => Resp { status: 200, headers: vec![("Content-Type".into(), "image/bmp".into())], body: b },
+            Ok(b) => Resp {
+                status: 200,
+                headers: vec![("Content-Type".into(), "image/bmp".into())],
+                body: b,
+            },
             Err(e) => Resp::text(400, &e),
         },
         ("POST", "/exit") => {
@@ -307,7 +388,10 @@ fn load_token() -> Option<String> {
         }
     }
     let p = std::env::current_exe().ok()?.with_file_name("agent.token");
-    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn main() {
@@ -320,7 +404,10 @@ fn main() {
         eprintln!("没有令牌：设置环境变量 WDK_AGENT_TOKEN，或在 exe 旁边放 agent.token。拒绝启动（它是远程命令执行服务）。");
         std::process::exit(2);
     };
-    let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(7777);
+    let port: u16 = std::env::args()
+        .nth(1)
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(7777);
     let listener = match TcpListener::bind(("0.0.0.0", port)) {
         Ok(l) => l,
         Err(e) => {

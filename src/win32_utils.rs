@@ -381,11 +381,8 @@ pub fn find_top_window(class_name: &str, window_name: Option<&str>) -> Option<HW
         None => PCWSTR::null(),
     };
     let hwnd = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::FindWindowW(
-            PCWSTR(class_w.as_ptr()),
-            title_pcwstr,
-        )
-        .ok()?
+        windows::Win32::UI::WindowsAndMessaging::FindWindowW(PCWSTR(class_w.as_ptr()), title_pcwstr)
+            .ok()?
     };
     if hwnd.0.is_null() {
         None
@@ -400,7 +397,9 @@ pub fn find_top_window(class_name: &str, window_name: Option<&str>) -> Option<HW
 /// 修改 `SHELLDLL_DefView` 可见性都会得到 `ERROR_ACCESS_DENIED`，提升后全部成功。
 /// 因此 `Replace` 模式与 `desktop` 模块在该系统上应以管理员权限运行。
 pub fn is_process_elevated() -> bool {
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     unsafe {
         let mut token = windows::Win32::Foundation::HANDLE::default();

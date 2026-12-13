@@ -1,4 +1,4 @@
-﻿//! 测试辅助：在独立进程里弹出一个真实的 `#32768` 菜单，供 `headless_inspector --intercept-menu` 拦截。
+//! 测试辅助：在独立进程里弹出一个真实的 `#32768` 菜单，供 `headless_inspector --intercept-menu` 拦截。
 //!
 //! 用法：`menu_popper [normal|ownerdraw|cmd]`
 //! `cmd` 模式：不用 TPM_RETURNCMD，菜单被取消后继续运行 40 秒的消息循环，收到 WM_COMMAND 就打印命令 ID 并退出，
@@ -71,14 +71,22 @@ fn main() {
             let _ = SetMenu(hwnd, Some(bar));
             let _ = DrawMenuBar(hwnd);
             SetTimer(Some(hwnd), TIMER_ID, 4000, None);
-            let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_KEYMENU as usize), LPARAM('f' as isize));
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_SYSCOMMAND,
+                WPARAM(SC_KEYMENU as usize),
+                LPARAM('f' as isize),
+            );
             // 菜单打开后本线程阻塞在 DefWindowProc 的模态菜单循环里，只能从另一个线程采样
             let ui_tid = windows::Win32::System::Threading::GetCurrentThreadId();
             let sampler = std::thread::spawn(move || {
                 let t0 = Instant::now();
                 let mut entered: Option<Instant> = None;
                 while t0.elapsed() < std::time::Duration::from_secs(8) {
-                    let mut gti = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                    let mut gti = GUITHREADINFO {
+                        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                        ..Default::default()
+                    };
                     let _ = GetGUIThreadInfo(ui_tid, &mut gti);
                     let in_menu = (gti.flags.0 & 0x4) != 0;
                     if in_menu && entered.is_none() {
@@ -123,16 +131,12 @@ fn main() {
         SetTimer(Some(hwnd), TIMER_ID, 4000, None);
         let t0 = Instant::now();
         println!("popping menu (ownerdraw={ownerdraw})");
-        let flags = if cmd_mode { TPM_LEFTALIGN | TPM_TOPALIGN } else { TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN };
-        let cmd = TrackPopupMenu(
-            menu,
-            flags,
-            400,
-            400,
-            Some(0),
-            hwnd,
-            None,
-        );
+        let flags = if cmd_mode {
+            TPM_LEFTALIGN | TPM_TOPALIGN
+        } else {
+            TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN
+        };
+        let cmd = TrackPopupMenu(menu, flags, 400, 400, Some(0), hwnd, None);
         println!(
             "TrackPopupMenu returned: {} after {} ms",
             cmd.0,

@@ -1,4 +1,4 @@
-﻿//! 模块 6：系统环境适配与自愈 (`env_guard`)
+//! 模块 6：系统环境适配与自愈 (`env_guard`)
 //!
 //! 核心职责：
 //! 1. **UIPI 跨权限消息放行**：通过 `ChangeWindowMessageFilterEx` 放行 `WM_COPYDATA` 等消息，
@@ -17,11 +17,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
     VK_RWIN,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, ChangeWindowMessageFilterEx, DispatchMessageW, GetMessageW, PeekMessageW,
     PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
@@ -115,16 +115,18 @@ impl WinKeyHookGuard {
                 // 先确保本线程有消息队列，之后 PostThreadMessage(WM_QUIT) 才一定能送达
                 let mut msg = MSG::default();
                 let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        let _ = init_tx.send(Err(ShellError::from_win32(
-                            "SetWindowsHookExW(WH_KEYBOARD_LL)",
-                            e,
-                        )));
-                        return;
-                    }
-                };
+                let hook =
+                    match SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0)
+                    {
+                        Ok(h) => h,
+                        Err(e) => {
+                            let _ = init_tx.send(Err(ShellError::from_win32(
+                                "SetWindowsHookExW(WH_KEYBOARD_LL)",
+                                e,
+                            )));
+                            return;
+                        }
+                    };
                 let _ = init_tx.send(Ok(GetCurrentThreadId()));
                 while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                     let _ = TranslateMessage(&msg);

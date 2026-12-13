@@ -20,7 +20,8 @@ use windows::Win32::System::Diagnostics::Debug::{
 };
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_REMOVE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, FindWindowExW, GetWindowThreadProcessId, ShowWindowAsync, SW_SHOW,
+    EnumChildWindows, EnumWindows, FindWindowExW, GetWindowThreadProcessId, ShowWindowAsync,
+    SW_SHOW,
 };
 
 #[cfg(feature = "taskbar")]
@@ -51,7 +52,10 @@ fn kit_has_state() -> bool {
 
 #[cfg(feature = "taskbar")]
 fn has_swallowed_native() -> bool {
-    SWALLOWED_NATIVE.try_lock().map(|g| !g.is_empty()).unwrap_or(true)
+    SWALLOWED_NATIVE
+        .try_lock()
+        .map(|g| !g.is_empty())
+        .unwrap_or(true)
 }
 #[cfg(not(feature = "taskbar"))]
 fn has_swallowed_native() -> bool {
@@ -85,7 +89,10 @@ static WORK_AREA_RECORDS: Mutex<Vec<WorkAreaRecord>> = Mutex::new(Vec::new());
 #[cfg(feature = "taskbar")]
 fn has_work_area_records() -> bool {
     // 拿不到锁（别的线程正在更新）时保守地认为有记录
-    WORK_AREA_RECORDS.try_lock().map(|g| !g.is_empty()).unwrap_or(true)
+    WORK_AREA_RECORDS
+        .try_lock()
+        .map(|g| !g.is_empty())
+        .unwrap_or(true)
 }
 #[cfg(not(feature = "taskbar"))]
 fn has_work_area_records() -> bool {
@@ -114,7 +121,11 @@ static SWALLOWED_NATIVE: Mutex<Vec<NativeRegistration>> = Mutex::new(Vec::new())
 
 /// 记下（或更新）一次被吞掉的 explorer 任务栏注册
 #[cfg(feature = "taskbar")]
-pub(crate) fn note_native_registration(hwnd: usize, edge: crate::config::AppBarEdge, rect: ScreenRect) {
+pub(crate) fn note_native_registration(
+    hwnd: usize,
+    edge: crate::config::AppBarEdge,
+    rect: ScreenRect,
+) {
     if rect.width() <= 0 || rect.height() <= 0 {
         return;
     }
@@ -177,18 +188,23 @@ fn repair_swallowed_native_registrations() {
     // 问不到（None）按"不确定"处理：宁可漏补也不错补。
     let autohide = crate::taskbar::native_autohide_enabled();
     if std::env::var_os("WDK_DEBUG_WORKAREA").is_some() {
-        eprintln!("[repair] 被吞掉的注册 {} 条；explorer 自动隐藏={autohide:?}", regs.len());
+        eprintln!(
+            "[repair] 被吞掉的注册 {} 条；explorer 自动隐藏={autohide:?}",
+            regs.len()
+        );
     }
     if autohide != Some(false) {
         return;
     }
     for r in regs {
-        let (cx, cy) = ((r.rect.left + r.rect.right) / 2, (r.rect.top + r.rect.bottom) / 2);
+        let (cx, cy) = (
+            (r.rect.left + r.rect.right) / 2,
+            (r.rect.top + r.rect.bottom) / 2,
+        );
         // 那块显示器已经不在了（又被拔掉）：没有什么要补的
-        let Some(m) = mons
-            .iter()
-            .find(|m| cx >= m.rect.left && cx < m.rect.right && cy >= m.rect.top && cy < m.rect.bottom)
-        else {
+        let Some(m) = mons.iter().find(|m| {
+            cx >= m.rect.left && cx < m.rect.right && cy >= m.rect.top && cy < m.rect.bottom
+        }) else {
             continue;
         };
         let thickness = crate::appbar_host::extent_of(m.rect, r.edge, r.rect);
@@ -213,7 +229,9 @@ fn repair_swallowed_native_registrations() {
         if !docked {
             continue;
         }
-        if let Some(new) = crate::monitor::plan_native_repair(m.rect, m.work_area, r.edge, thickness) {
+        if let Some(new) =
+            crate::monitor::plan_native_repair(m.rect, m.work_area, r.edge, thickness)
+        {
             let _ = crate::monitor::set_work_area(new);
         }
     }
@@ -259,7 +277,10 @@ fn edge_from_code(c: i32) -> Option<crate::config::AppBarEdge> {
 pub(crate) fn format_work_area_records(recs: &[WorkAreaRecord]) -> String {
     let mut s = String::new();
     for r in recs {
-        s.push_str(&format!("{} {} {} {}", r.monitor.left, r.monitor.top, r.monitor.right, r.monitor.bottom));
+        s.push_str(&format!(
+            "{} {} {} {}",
+            r.monitor.left, r.monitor.top, r.monitor.right, r.monitor.bottom
+        ));
         for e in &r.edits {
             s.push_str(&format!(" {} {} {}", edge_code(e.edge), e.old, e.new));
         }
@@ -284,7 +305,11 @@ pub(crate) fn parse_work_area_records(text: &str) -> Vec<WorkAreaRecord> {
             let edits = n[4..]
                 .chunks(3)
                 .map(|c| {
-                    Some(crate::monitor::EdgeEdit { edge: edge_from_code(c[0])?, old: c[1], new: c[2] })
+                    Some(crate::monitor::EdgeEdit {
+                        edge: edge_from_code(c[0])?,
+                        old: c[1],
+                        new: c[2],
+                    })
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(WorkAreaRecord { monitor, edits })
@@ -636,7 +661,9 @@ impl ShellGuard {
             let _ = EnumWindows(Some(show_desktop_views_proc), LPARAM(0));
             if let Some(progman) = find_top_window("Progman", None) {
                 let cls = to_wide_null("SHELLDLL_DefView");
-                if let Ok(v) = FindWindowExW(Some(progman), None, PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                if let Ok(v) =
+                    FindWindowExW(Some(progman), None, PCWSTR(cls.as_ptr()), PCWSTR::null())
+                {
                     let _ = ShowWindowAsync(v, SW_SHOW);
                 }
             }
@@ -779,6 +806,3 @@ unsafe extern "system" fn restore_win11_xaml_children_proc(hwnd: HWND, _lparam: 
     }
     BOOL(1)
 }
-
-
-

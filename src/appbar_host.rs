@@ -140,7 +140,12 @@ pub(crate) fn extent_of(monitor: ScreenRect, edge: AppBarEdge, rc: ScreenRect) -
 /// - 沿 `edge` 方向保持请求的**厚度**，贴着显示器边缘再退让掉 `others` 里同一条边已被占用的像素
 ///   （包括我们自己的任务栏条与其他 AppBar），所以后注册的会叠在外侧已有的里面；
 /// - 垂直于 `edge` 的方向：上/下边的 AppBar 铺满显示器宽度；左/右边的 AppBar 夹在上下占用之间，不与它们重叠。
-pub(crate) fn place_appbar(monitor: ScreenRect, edge: AppBarEdge, requested: ScreenRect, others: Extents) -> ScreenRect {
+pub(crate) fn place_appbar(
+    monitor: ScreenRect,
+    edge: AppBarEdge,
+    requested: ScreenRect,
+    others: Extents,
+) -> ScreenRect {
     let thickness = match edge {
         AppBarEdge::Top | AppBarEdge::Bottom => requested.height(),
         AppBarEdge::Left | AppBarEdge::Right => requested.width(),
@@ -157,11 +162,21 @@ pub(crate) fn place_appbar(monitor: ScreenRect, edge: AppBarEdge, requested: Scr
         }
         AppBarEdge::Left => {
             let left = monitor.left + others.left;
-            ScreenRect::new(left, monitor.top + others.top, left + thickness, monitor.bottom - others.bottom)
+            ScreenRect::new(
+                left,
+                monitor.top + others.top,
+                left + thickness,
+                monitor.bottom - others.bottom,
+            )
         }
         AppBarEdge::Right => {
             let right = monitor.right - others.right;
-            ScreenRect::new(right - thickness, monitor.top + others.top, right, monitor.bottom - others.bottom)
+            ScreenRect::new(
+                right - thickness,
+                monitor.top + others.top,
+                right,
+                monitor.bottom - others.bottom,
+            )
         }
     }
 }
@@ -169,7 +184,12 @@ pub(crate) fn place_appbar(monitor: ScreenRect, edge: AppBarEdge, requested: Scr
 /// 把所有第三方 AppBar 的占用并入工作区（纯函数）：每条边至少预留到它们占用的最大值，其余不变。
 pub(crate) fn apply_clients(monitor: ScreenRect, work: ScreenRect, ext: Extents) -> ScreenRect {
     let mut w = work;
-    for e in [AppBarEdge::Top, AppBarEdge::Bottom, AppBarEdge::Left, AppBarEdge::Right] {
+    for e in [
+        AppBarEdge::Top,
+        AppBarEdge::Bottom,
+        AppBarEdge::Left,
+        AppBarEdge::Right,
+    ] {
         if ext.get(e) > crate::monitor::reserved_on_edge(monitor, w, e) {
             w = crate::monitor::work_area_with_reservation(monitor, w, e, ext.get(e));
         }
@@ -187,9 +207,9 @@ mod tests {
 
     /// 在真实机器上抓到的报文：`appbar_client --edge right --size 100` 的 ABM_SETPOS
     const REAL_SETPOS: [u8; 64] = [
-        0x28, 0, 0, 0, 0x06, 0x01, 0x0a, 0, 0xa5, 0x06, 0, 0, 0x02, 0, 0, 0, 0x9c, 0x0e, 0, 0, 0, 0, 0, 0, 0x00,
-        0x0f, 0, 0, 0x70, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0, 0, 0, 0, 0, 0, 0, 0xc9, 0xc0, 0, 0, 0, 0, 0, 0,
-        0x98, 0x58, 0, 0, 0, 0, 0, 0,
+        0x28, 0, 0, 0, 0x06, 0x01, 0x0a, 0, 0xa5, 0x06, 0, 0, 0x02, 0, 0, 0, 0x9c, 0x0e, 0, 0, 0,
+        0, 0, 0, 0x00, 0x0f, 0, 0, 0x70, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0, 0, 0, 0, 0,
+        0, 0, 0xc9, 0xc0, 0, 0, 0, 0, 0, 0, 0x98, 0x58, 0, 0, 0, 0, 0, 0,
     ];
 
     #[test]
@@ -215,7 +235,12 @@ mod tests {
 
     #[test]
     fn abe_mapping_roundtrips() {
-        for e in [AppBarEdge::Left, AppBarEdge::Top, AppBarEdge::Right, AppBarEdge::Bottom] {
+        for e in [
+            AppBarEdge::Left,
+            AppBarEdge::Top,
+            AppBarEdge::Right,
+            AppBarEdge::Bottom,
+        ] {
             assert_eq!(edge_from_abe(abe_from_edge(e)), Some(e));
         }
         assert_eq!(edge_from_abe(4), None);
@@ -226,30 +251,77 @@ mod tests {
     fn placement_stacks_inside_existing_bars_and_keeps_thickness() {
         let mon = sr(0, 0, 3840, 2160);
         // 没有别的 AppBar：贴着显示器边缘
-        assert_eq!(place_appbar(mon, AppBarEdge::Right, sr(3000, 0, 3100, 2160), Extents::default()), sr(3740, 0, 3840, 2160));
+        assert_eq!(
+            place_appbar(
+                mon,
+                AppBarEdge::Right,
+                sr(3000, 0, 3100, 2160),
+                Extents::default()
+            ),
+            sr(3740, 0, 3840, 2160)
+        );
         // 我们自己的任务栏条占了底部 72：后来的底部 AppBar 叠在它上面
-        let ours = Extents { bottom: 72, ..Default::default() };
-        assert_eq!(place_appbar(mon, AppBarEdge::Bottom, sr(0, 2100, 3840, 2160), ours), sr(0, 2028, 3840, 2088));
+        let ours = Extents {
+            bottom: 72,
+            ..Default::default()
+        };
+        assert_eq!(
+            place_appbar(mon, AppBarEdge::Bottom, sr(0, 2100, 3840, 2160), ours),
+            sr(0, 2028, 3840, 2088)
+        );
         // 左右的 AppBar 夹在上下占用之间，不与它们重叠
-        let tb = Extents { top: 50, bottom: 72, ..Default::default() };
-        assert_eq!(place_appbar(mon, AppBarEdge::Left, sr(0, 0, 80, 2160), tb), sr(0, 50, 80, 2088));
+        let tb = Extents {
+            top: 50,
+            bottom: 72,
+            ..Default::default()
+        };
+        assert_eq!(
+            place_appbar(mon, AppBarEdge::Left, sr(0, 0, 80, 2160), tb),
+            sr(0, 50, 80, 2088)
+        );
         // 同一边已有别的 AppBar（占 100）：往里退让
-        let right100 = Extents { right: 100, ..Default::default() };
-        assert_eq!(place_appbar(mon, AppBarEdge::Right, sr(3740, 0, 3840, 2160), right100), sr(3640, 0, 3740, 2160));
+        let right100 = Extents {
+            right: 100,
+            ..Default::default()
+        };
+        assert_eq!(
+            place_appbar(mon, AppBarEdge::Right, sr(3740, 0, 3840, 2160), right100),
+            sr(3640, 0, 3740, 2160)
+        );
         // 负坐标显示器
         let m2 = sr(-2560, -200, 0, 1240);
-        assert_eq!(place_appbar(m2, AppBarEdge::Left, sr(-2560, -200, -2500, 1240), Extents::default()), sr(-2560, -200, -2500, 1240));
+        assert_eq!(
+            place_appbar(
+                m2,
+                AppBarEdge::Left,
+                sr(-2560, -200, -2500, 1240),
+                Extents::default()
+            ),
+            sr(-2560, -200, -2500, 1240)
+        );
         // 厚度 0 / 负数不会产生反向矩形
-        assert_eq!(place_appbar(mon, AppBarEdge::Top, sr(0, 0, 3840, 0), Extents::default()).height(), 0);
-        assert_eq!(place_appbar(mon, AppBarEdge::Top, sr(0, 10, 3840, 0), Extents::default()).height(), 0);
+        assert_eq!(
+            place_appbar(mon, AppBarEdge::Top, sr(0, 0, 3840, 0), Extents::default()).height(),
+            0
+        );
+        assert_eq!(
+            place_appbar(mon, AppBarEdge::Top, sr(0, 10, 3840, 0), Extents::default()).height(),
+            0
+        );
     }
 
     #[test]
     fn extents_and_work_area_merge() {
         let mon = sr(0, 0, 3840, 2160);
-        assert_eq!(extent_of(mon, AppBarEdge::Right, sr(3740, 0, 3840, 2160)), 100);
-        assert_eq!(extent_of(mon, AppBarEdge::Bottom, sr(0, 2028, 3840, 2088)), 132); // 从显示器边缘算起，含下面的 72
-        // 并入：已有 72 的底部预留（原生/我们的），第三方底部 AppBar 的占用是 132 -> 底部预留到 132；右侧新增 100
+        assert_eq!(
+            extent_of(mon, AppBarEdge::Right, sr(3740, 0, 3840, 2160)),
+            100
+        );
+        assert_eq!(
+            extent_of(mon, AppBarEdge::Bottom, sr(0, 2028, 3840, 2088)),
+            132
+        ); // 从显示器边缘算起，含下面的 72
+           // 并入：已有 72 的底部预留（原生/我们的），第三方底部 AppBar 的占用是 132 -> 底部预留到 132；右侧新增 100
         let work = sr(0, 0, 3840, 2088);
         let mut ext = Extents::default();
         ext.set_max(AppBarEdge::Bottom, 132);

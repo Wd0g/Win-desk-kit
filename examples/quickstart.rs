@@ -17,14 +17,19 @@ fn main() -> ShellResult<()> {
 
     // 3. 主动查询：当前任务栏级窗口
     for w in host.list_windows()? {
-        println!("[窗口] {:#x} {:?} pid={} {:?}", w.hwnd, w.title, w.process_id, w.state);
+        println!(
+            "[窗口] {:#x} {:?} pid={} {:?}",
+            w.hwnd, w.title, w.process_id, w.state
+        );
     }
 
     // 4. 被动订阅：事件流
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         match events.recv_timeout(Duration::from_millis(200)) {
-            Ok(ShellEvent::Taskbar(TaskbarEvent::WindowCreated(w))) => println!("新窗口: {}", w.title),
+            Ok(ShellEvent::Taskbar(TaskbarEvent::WindowCreated(w))) => {
+                println!("新窗口: {}", w.title)
+            }
             Ok(ShellEvent::Warning { code, message }) => eprintln!("警告 {code:?}: {message}"),
             Ok(other) => println!("{other:?}"),
             Err(_) => {}

@@ -2,7 +2,9 @@
 //!
 //! `examples/common/` 是子目录，cargo 不会把它当成一个示例。
 
-use win_desk_kit::monitor::{enumerate_monitors, foreground_fullscreen_monitor, system_says_fullscreen};
+use win_desk_kit::monitor::{
+    enumerate_monitors, foreground_fullscreen_monitor, system_says_fullscreen,
+};
 
 /// 前台有全屏程序（游戏、全屏视频、演示）时拒绝继续并以退出码 3 结束。
 ///

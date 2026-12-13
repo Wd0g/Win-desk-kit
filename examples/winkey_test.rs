@@ -1,4 +1,4 @@
-﻿//! Win 键拦截实测。会向系统注入按键：单按 Win、Win+R（随后按 Esc 关闭运行框）。
+//! Win 键拦截实测。会向系统注入按键：单按 Win、Win+R（随后按 Esc 关闭运行框）。
 //!
 //! 流程：
 //! A. 基线（未启用钩子）：单按 Win，开始菜单应当打开 —— 用来证明“如何检测开始菜单”是有效的
@@ -17,7 +17,11 @@ fn send(vk: VIRTUAL_KEY, up: bool) {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
                 ..Default::default()
             },
         },
@@ -48,7 +52,9 @@ fn foreground_desc() -> (String, String, String) {
 fn start_menu_open() -> bool {
     let (exe, class, _) = foreground_desc();
     let e = exe.to_lowercase();
-    e.contains("startmenuexperiencehost") || e.contains("searchhost") || class == "Windows.UI.Core.CoreWindow"
+    e.contains("startmenuexperiencehost")
+        || e.contains("searchhost")
+        || class == "Windows.UI.Core.CoreWindow"
 }
 
 fn run_dialog_open() -> bool {
@@ -137,7 +143,10 @@ fn main() -> ShellResult<()> {
     chord(&[VK_LWIN, VK_SHIFT]);
     std::thread::sleep(Duration::from_millis(1000));
     let n = count_winkey_events(&rx);
-    println!("   WinKeyPressed 事件数 = {n}（期望 0）；开始菜单打开 = {}", start_menu_open());
+    println!(
+        "   WinKeyPressed 事件数 = {n}（期望 0）；开始菜单打开 = {}",
+        start_menu_open()
+    );
     if start_menu_open() {
         press_escape();
     }

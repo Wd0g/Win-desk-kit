@@ -1,4 +1,4 @@
-﻿//! # win-desk-kit (Headless Shell Core)
+//! # win-desk-kit (Headless Shell Core)
 //!
 //! **Windows 桌面重塑无头底层库** —— 纯数据驱动、无 UI 渲染耦合、兼容 Windows 10 至 Windows 11 最新版的 Rust 底层库。
 //!
@@ -66,11 +66,12 @@ pub mod prelude {
     pub use crate::events::{
         DesktopEvent, EnvGuardEvent, MenuEvent, MenuItemSnapshot, MonitorInfo, NotifyIconVersion,
         PopupMenuSnapshot, RgbaIcon, SessionState, ShellEvent, SysStatusEvent, TaskbarEvent,
-        TrayClickAction, TrayEvent, TrayIconSnapshot, TrayItemKey, WarningCode, WindowShowState, WindowSnapshot,
+        TrayClickAction, TrayEvent, TrayIconSnapshot, TrayItemKey, WarningCode, WindowShowState,
+        WindowSnapshot,
     };
     pub use crate::guard::ShellGuard;
     pub use crate::host::ShellHost;
-pub use crate::stream::EventStream;
+    pub use crate::stream::EventStream;
 }
 
 #[cfg(test)]
@@ -96,8 +97,8 @@ mod tests {
     #[cfg(feature = "taskbar")]
     #[test]
     fn test_enumerate_taskbar_windows() {
-        let windows = crate::taskbar::enumerate_taskbar_windows(false)
-            .expect("枚举桌面窗口不应失败");
+        let windows =
+            crate::taskbar::enumerate_taskbar_windows(false).expect("枚举桌面窗口不应失败");
         // Windows 桌面环境下均可正常执行枚举，验证每个返回的窗口句柄非零且标题非空
         for w in &windows {
             assert_ne!(w.hwnd, 0);
@@ -109,7 +110,8 @@ mod tests {
     #[test]
     fn test_hicon_rasterize_to_rgba8() {
         use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION};
-        let hicon = unsafe { LoadIconW(None, IDI_APPLICATION).expect("加载系统默认图标失败") };
+        let hicon =
+            unsafe { LoadIconW(None, IDI_APPLICATION).expect("加载系统默认图标失败") };
         let rgba_icon =
             crate::win32_utils::rasterize_hicon_to_rgba(hicon).expect("光栅化系统图标失败");
         assert!(rgba_icon.width > 0 && rgba_icon.height > 0);
@@ -248,7 +250,9 @@ mod tests {
     #[cfg(feature = "tray")]
     #[test]
     fn test_tray_message_semantics_match_explorer() {
-        use crate::tray::{TrayRegistry, WireNotifyIconDataW, WireShellTrayPacket, SHELL_TRAY_MAGIC_SIGNATURE};
+        use crate::tray::{
+            TrayRegistry, WireNotifyIconDataW, WireShellTrayPacket, SHELL_TRAY_MAGIC_SIGNATURE,
+        };
         use std::mem::size_of;
         use windows::Win32::UI::Shell::{
             NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION,
@@ -262,33 +266,58 @@ mod tests {
         nid.u_flags = NIF_MESSAGE.0 | NIF_TIP.0;
         nid.u_callback_message = 0x8123;
         let packet = |msg: u32, nid: WireNotifyIconDataW| {
-            let p = WireShellTrayPacket { dw_signature: SHELL_TRAY_MAGIC_SIGNATURE, dw_message: msg, nid };
-            unsafe { std::slice::from_raw_parts(&p as *const _ as *const u8, size_of::<WireShellTrayPacket>()) }
-                .to_vec()
+            let p = WireShellTrayPacket {
+                dw_signature: SHELL_TRAY_MAGIC_SIGNATURE,
+                dw_message: msg,
+                nid,
+            };
+            unsafe {
+                std::slice::from_raw_parts(
+                    &p as *const _ as *const u8,
+                    size_of::<WireShellTrayPacket>(),
+                )
+            }
+            .to_vec()
         };
 
         // 未注册时：MODIFY / DELETE / SETFOCUS / SETVERSION 全部失败，且不会凭空创建图标
         for m in [NIM_MODIFY.0, NIM_DELETE.0, NIM_SETFOCUS.0, NIM_SETVERSION.0] {
-            assert!(registry.parse_tray_packet(&packet(m, nid)).is_none(), "msg {m} on unknown icon must fail");
+            assert!(
+                registry.parse_tray_packet(&packet(m, nid)).is_none(),
+                "msg {m} on unknown icon must fail"
+            );
         }
         assert!(registry.list_icons_unchecked_len() == 0);
 
         // NIM_ADD 时 uTimeout = 4 只是超时值，版本应仍是 V1
         let mut add = nid;
         add.u_timeout_or_version = 4;
-        let evs = registry.parse_tray_packet(&packet(NIM_ADD.0, add)).expect("add ok");
+        let evs = registry
+            .parse_tray_packet(&packet(NIM_ADD.0, add))
+            .expect("add ok");
         match &evs[0] {
             TrayEvent::IconAdded(s) => assert_eq!(s.version, NotifyIconVersion::V1),
             other => panic!("unexpected {other:?}"),
         }
         // 已注册后：SETFOCUS 成功但无事件；MODIFY 成功
-        assert_eq!(registry.parse_tray_packet(&packet(NIM_SETFOCUS.0, nid)).map(|v| v.len()), Some(0));
-        assert!(registry.parse_tray_packet(&packet(NIM_MODIFY.0, nid)).is_some());
+        assert_eq!(
+            registry
+                .parse_tray_packet(&packet(NIM_SETFOCUS.0, nid))
+                .map(|v| v.len()),
+            Some(0)
+        );
+        assert!(registry
+            .parse_tray_packet(&packet(NIM_MODIFY.0, nid))
+            .is_some());
         // 未知消息码失败
         assert!(registry.parse_tray_packet(&packet(0x77, nid)).is_none());
         // DELETE 成功一次，再次 DELETE 失败
-        assert!(registry.parse_tray_packet(&packet(NIM_DELETE.0, nid)).is_some());
-        assert!(registry.parse_tray_packet(&packet(NIM_DELETE.0, nid)).is_none());
+        assert!(registry
+            .parse_tray_packet(&packet(NIM_DELETE.0, nid))
+            .is_some());
+        assert!(registry
+            .parse_tray_packet(&packet(NIM_DELETE.0, nid))
+            .is_none());
     }
 
     /// 工作区改动记录写入状态文件后必须能被另一个进程（看门狗）原样读回
@@ -302,14 +331,26 @@ mod tests {
             WorkAreaRecord {
                 monitor: ScreenRect::new(0, 0, 3840, 2160),
                 edits: vec![
-                    EdgeEdit { edge: AppBarEdge::Top, old: 0, new: 72 },
-                    EdgeEdit { edge: AppBarEdge::Bottom, old: 72, new: 0 },
+                    EdgeEdit {
+                        edge: AppBarEdge::Top,
+                        old: 0,
+                        new: 72,
+                    },
+                    EdgeEdit {
+                        edge: AppBarEdge::Bottom,
+                        old: 72,
+                        new: 0,
+                    },
                 ],
             },
             // 负坐标的副屏
             WorkAreaRecord {
                 monitor: ScreenRect::new(-2560, -200, 0, 1240),
-                edits: vec![EdgeEdit { edge: AppBarEdge::Right, old: 0, new: 40 }],
+                edits: vec![EdgeEdit {
+                    edge: AppBarEdge::Right,
+                    old: 0,
+                    new: 40,
+                }],
             },
         ];
         let text = format_work_area_records(&recs);
@@ -328,10 +369,18 @@ mod tests {
         unsafe {
             let color = CreateBitmap(1024, 1024, 1, 32, None);
             let mask = CreateBitmap(1024, 1024, 1, 1, None);
-            let info = ICONINFO { fIcon: true.into(), hbmColor: color, hbmMask: mask, ..Default::default() };
+            let info = ICONINFO {
+                fIcon: true.into(),
+                hbmColor: color,
+                hbmMask: mask,
+                ..Default::default()
+            };
             let icon = CreateIconIndirect(&info).expect("CreateIconIndirect");
             let r = crate::win32_utils::rasterize_hicon_to_rgba(icon);
-            assert!(matches!(r, Err(ShellError::IconRasterizeError(_))), "got {r:?}");
+            assert!(
+                matches!(r, Err(ShellError::IconRasterizeError(_))),
+                "got {r:?}"
+            );
             let _ = DestroyIcon(icon);
             let _ = DeleteObject(HGDIOBJ(color.0));
             let _ = DeleteObject(HGDIOBJ(mask.0));
@@ -341,11 +390,19 @@ mod tests {
     /// 审计 #1/#18：进程内只能有一个宿主；shutdown(&self) 可重复调用，之后可以重新启动
     #[test]
     fn test_single_host_and_restart() {
-        let cfg = || ShellConfig::builder().mode(ShellMode::Enhance).enable_appbar(false).build();
+        let cfg = || {
+            ShellConfig::builder()
+                .mode(ShellMode::Enhance)
+                .enable_appbar(false)
+                .build()
+        };
         let (a, _rx) = ShellHost::start(cfg()).expect("first host");
         assert!(a.is_running());
         let second = ShellHost::start(cfg());
-        assert!(matches!(second, Err(ShellError::InvalidConfig(_))), "second host must be refused");
+        assert!(
+            matches!(second, Err(ShellError::InvalidConfig(_))),
+            "second host must be refused"
+        );
         a.shutdown();
         a.shutdown(); // 幂等
         assert!(!a.is_running());
@@ -372,7 +429,10 @@ mod tests {
         assert_eq!(back.mode, ShellMode::Replace);
         assert_eq!(back.appbar_edge, AppBarEdge::Right);
         assert_eq!(back.appbar_thickness_dip, 64);
-        assert_eq!(back.watchdog_path.as_deref(), Some(std::path::Path::new("C:/tools/win-desk-watchdog.exe")));
+        assert_eq!(
+            back.watchdog_path.as_deref(),
+            Some(std::path::Path::new("C:/tools/win-desk-watchdog.exe"))
+        );
 
         // 事件：序列化后再反序列化，再序列化应当逐字节相同
         let mon = MonitorInfo {
@@ -397,17 +457,35 @@ mod tests {
                 is_checked: true,
                 is_default: false,
                 is_owner_draw: false,
-                icon: Some(RgbaIcon { width: 1, height: 1, rgba: vec![1, 2, 3, 4] }),
+                icon: Some(RgbaIcon {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![1, 2, 3, 4],
+                }),
                 children: vec![],
             }],
         };
         let events = vec![
             ShellEvent::Taskbar(TaskbarEvent::MonitorsChanged(vec![mon])),
             ShellEvent::Menu(MenuEvent::PopupIntercepted(menu)),
-            ShellEvent::Tray(TrayEvent::IconRemoved(TrayItemKey { owner_hwnd: 9, uid: 2, guid: Some([7; 16]) })),
-            ShellEvent::EnvGuard(EnvGuardEvent::FullscreenAppChanged { is_fullscreen: true, monitor_id: 5 }),
-            ShellEvent::Warning { code: WarningCode::WatchdogLost, message: "x".into() },
-            ShellEvent::SysStatus(SysStatusEvent::VolumeChanged { level_scalar: 0.5, percent: 50, is_muted: false }),
+            ShellEvent::Tray(TrayEvent::IconRemoved(TrayItemKey {
+                owner_hwnd: 9,
+                uid: 2,
+                guid: Some([7; 16]),
+            })),
+            ShellEvent::EnvGuard(EnvGuardEvent::FullscreenAppChanged {
+                is_fullscreen: true,
+                monitor_id: 5,
+            }),
+            ShellEvent::Warning {
+                code: WarningCode::WatchdogLost,
+                message: "x".into(),
+            },
+            ShellEvent::SysStatus(SysStatusEvent::VolumeChanged {
+                level_scalar: 0.5,
+                percent: 50,
+                is_muted: false,
+            }),
         ];
         for ev in events {
             let a = serde_json::to_string(&ev).unwrap();
@@ -420,7 +498,9 @@ mod tests {
     #[test]
     fn test_shell_notify_icon_get_rect_protocol() {
         use crate::config::ScreenRect;
-        use crate::tray::{TrayRegistry, WireNotifyIconDataW, WireShellTrayPacket, SHELL_TRAY_MAGIC_SIGNATURE};
+        use crate::tray::{
+            TrayRegistry, WireNotifyIconDataW, WireShellTrayPacket, SHELL_TRAY_MAGIC_SIGNATURE,
+        };
         use std::mem::size_of;
         use windows::Win32::System::DataExchange::COPYDATASTRUCT;
         use windows::Win32::UI::Shell::{NIF_MESSAGE, NIM_ADD};
@@ -432,10 +512,23 @@ mod tests {
         nid.u_id = 7;
         nid.u_flags = NIF_MESSAGE.0;
         nid.u_callback_message = 0x8001;
-        let pkt = WireShellTrayPacket { dw_signature: SHELL_TRAY_MAGIC_SIGNATURE, dw_message: NIM_ADD.0, nid };
-        let bytes = unsafe { std::slice::from_raw_parts(&pkt as *const _ as *const u8, size_of::<WireShellTrayPacket>()) };
+        let pkt = WireShellTrayPacket {
+            dw_signature: SHELL_TRAY_MAGIC_SIGNATURE,
+            dw_message: NIM_ADD.0,
+            nid,
+        };
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                &pkt as *const _ as *const u8,
+                size_of::<WireShellTrayPacket>(),
+            )
+        };
         registry.parse_tray_packet_bytes(bytes);
-        let key = registry.icon_keys().into_iter().next().expect("icon registered");
+        let key = registry
+            .icon_keys()
+            .into_iter()
+            .next()
+            .expect("icon registered");
 
         // 构造 40 字节请求：签名、消息码、cbSize、保留、hwnd、uid、GUID
         let make = |code: u32, hwnd: u32, uid: u32| -> [u8; 40] {
@@ -448,7 +541,11 @@ mod tests {
             b
         };
         let ask = |mut b: [u8; 40]| -> Option<isize> {
-            let cds = COPYDATASTRUCT { dwData: 3, cbData: 40, lpData: b.as_mut_ptr() as *mut _ };
+            let cds = COPYDATASTRUCT {
+                dwData: 3,
+                cbData: 40,
+                lpData: b.as_mut_ptr() as *mut _,
+            };
             registry.handle_get_rect_request(&cds)
         };
 
@@ -464,7 +561,11 @@ mod tests {
         let registry2 = TrayRegistry::new();
         registry2.parse_tray_packet_bytes(bytes);
         let ask2 = |mut b: [u8; 40]| {
-            let cds = COPYDATASTRUCT { dwData: 3, cbData: 40, lpData: b.as_mut_ptr() as *mut _ };
+            let cds = COPYDATASTRUCT {
+                dwData: 3,
+                cbData: 40,
+                lpData: b.as_mut_ptr() as *mut _,
+            };
             registry2.handle_get_rect_request(&cds)
         };
         let size = ask2(make(2, 0x1234, 7)).unwrap();
@@ -522,8 +623,7 @@ mod tests {
                 PCWSTR(sub_title.as_ptr()),
             );
 
-            let items =
-                extract_hmenu_items(root_menu, 0x9999, 0).expect("标准 HMENU 提取不应失败");
+            let items = extract_hmenu_items(root_menu, 0x9999, 0).expect("标准 HMENU 提取不应失败");
             assert_eq!(items.len(), 5);
             assert_eq!(items[0].text, "打开(&O)");
             assert_eq!(items[0].command_id, 1001);
@@ -557,9 +657,3 @@ mod tests {
         }
     }
 }
-
-
-
-
-
-

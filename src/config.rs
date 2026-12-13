@@ -45,7 +45,6 @@ impl AppBarEdge {
     }
 }
 
-
 /// 纯数据矩形区域（物理像素坐标）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -251,6 +250,3 @@ impl ShellConfigBuilder {
         self.config
     }
 }
-
-
-

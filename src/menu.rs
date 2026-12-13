@@ -1,4 +1,4 @@
-﻿//! 模块 3：原生菜单数据化 (`menu`)
+//! 模块 3：原生菜单数据化 (`menu`)
 //!
 //! 核心职责：
 //! 1. 配合 `SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART)` 捕获类名为 `#32768` 的系统经典右键菜单窗口。
@@ -164,11 +164,16 @@ pub fn intercept_popup_menu_window(menu_hwnd: HWND) -> Option<MenuEvent> {
         // 实测：Clash Verge 的托盘菜单在非管理员运行时 MN_GETHMENU 立即失败（原因未查明，管理员运行则成功）。
         // 菜单保持原生显示，并明确告知 UI 层，而不是静默吞掉。
         if dbg_enabled() {
-            eprintln!("[menu] MN_GETHMENU 失败 ok={ok:?} hmenu={raw_hmenu:#x} lasterr={last_error:?}");
+            eprintln!(
+                "[menu] MN_GETHMENU 失败 ok={ok:?} hmenu={raw_hmenu:#x} lasterr={last_error:?}"
+            );
         }
         return Some(MenuEvent::PopupNotIntercepted {
             menu_hwnd: hwnd_to_usize(menu_hwnd),
-            reason: format!("MN_GETHMENU 失败（lasterr={}）：无法跨进程读取该菜单", last_error.0),
+            reason: format!(
+                "MN_GETHMENU 失败（lasterr={}）：无法跨进程读取该菜单",
+                last_error.0
+            ),
         });
     }
     let hmenu = HMENU(raw_hmenu as *mut c_void);
@@ -349,13 +354,14 @@ pub fn execute_menu_command(owner_hwnd_raw: usize, command_id: u32) -> ShellResu
     };
 
     unsafe {
-        PostMessageW(Some(owner_hwnd), msg, WPARAM(command_id as usize), LPARAM(0))
-            .map_err(|e| ShellError::from_win32("PostMessageW(WM_COMMAND/WM_SYSCOMMAND)", e))?;
+        PostMessageW(
+            Some(owner_hwnd),
+            msg,
+            WPARAM(command_id as usize),
+            LPARAM(0),
+        )
+        .map_err(|e| ShellError::from_win32("PostMessageW(WM_COMMAND/WM_SYSCOMMAND)", e))?;
     }
 
     Ok(())
 }
-
-
-
-

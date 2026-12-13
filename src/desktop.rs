@@ -1,4 +1,4 @@
-﻿//! 模块 5：桌面层改造 (`desktop`)
+//! 模块 5：桌面层改造 (`desktop`)
 //!
 //! 核心职责：
 //! 1. 向 `Progman` 发送未公开消息 `0x052C` 分离出位于桌面图标层（`SHELLDLL_DefView`）之下、原生壁纸之上的 `WorkerW` 容器句柄，
@@ -18,7 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::error::{ShellError, ShellResult};
 use crate::events::DesktopEvent;
 use crate::guard::record_hidden_desktop_icons;
-use crate::win32_utils::{find_top_window, hwnd_to_usize, is_valid_window, to_wide_null, usize_to_hwnd};
+use crate::win32_utils::{
+    find_top_window, hwnd_to_usize, is_valid_window, to_wide_null, usize_to_hwnd,
+};
 
 /// 触发 `Progman` 分离 `WorkerW` 层的专用消息号 (`0x052C`)
 pub const WM_SPAWN_WORKERW: u32 = 0x052C;
@@ -284,7 +286,11 @@ pub fn set_native_desktop_icons_visible(visible: bool) -> ShellResult<DesktopEve
     }
 
     let def_view = usize_to_hwnd(layers.def_view_hwnd);
-    let flag = if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+    let flag = if visible {
+        SWP_SHOWWINDOW
+    } else {
+        SWP_HIDEWINDOW
+    };
     unsafe {
         // 先登记再动手，保证中途崩溃时看门狗/Guard 知道要恢复
         if !visible {
@@ -361,7 +367,9 @@ impl StaScope {
     fn enter() -> Self {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        Self { initialized: hr.is_ok() }
+        Self {
+            initialized: hr.is_ok(),
+        }
     }
 }
 
@@ -392,13 +400,13 @@ impl Drop for DesktopView {
 impl DesktopView {
     /// 通过 `IShellWindows` 找到桌面的 `IShellBrowser`，取其活动视图的 `IFolderView2`，并枚举全部条目。
     fn open() -> ShellResult<Self> {
+        use windows::core::Interface;
         use windows::Win32::System::Com::{CoCreateInstance, IServiceProvider, CLSCTX_ALL};
         use windows::Win32::System::Variant::VARIANT;
         use windows::Win32::UI::Shell::{
-            IFolderView2, IShellBrowser, IShellFolder, IShellWindows, ShellWindows, CSIDL_DESKTOP,
-            SID_STopLevelBrowser, SWC_DESKTOP, SWFO_NEEDDISPATCH, _SVGIO, 
+            IFolderView2, IShellBrowser, IShellFolder, IShellWindows, SID_STopLevelBrowser,
+            ShellWindows, _SVGIO, CSIDL_DESKTOP, SWC_DESKTOP, SWFO_NEEDDISPATCH,
         };
-        use windows::core::Interface;
         let com = StaScope::enter();
         unsafe {
             let shell_windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)
@@ -427,7 +435,12 @@ impl DesktopView {
             let count = view
                 .ItemCount(_SVGIO(2)) // SVGIO_ALLVIEW
                 .map_err(|e| ShellError::from_win32("IFolderView2::ItemCount", e))?;
-            let mut out = Self { view, folder, pidls: Vec::with_capacity(count.max(0) as usize), _com: com };
+            let mut out = Self {
+                view,
+                folder,
+                pidls: Vec::with_capacity(count.max(0) as usize),
+                _com: com,
+            };
             for i in 0..count {
                 if let Ok(p) = out.view.Item(i) {
                     if !p.is_null() {
@@ -443,7 +456,11 @@ impl DesktopView {
         use windows::Win32::UI::Shell::{Common::STRRET, StrRetToBufW, SHGDN_NORMAL};
         unsafe {
             let mut sr = STRRET::default();
-            if self.folder.GetDisplayNameOf(pidl, SHGDN_NORMAL, &mut sr).is_err() {
+            if self
+                .folder
+                .GetDisplayNameOf(pidl, SHGDN_NORMAL, &mut sr)
+                .is_err()
+            {
                 return String::new();
             }
             let mut buf = [0u16; 520];
@@ -454,8 +471,13 @@ impl DesktopView {
         }
     }
 
-    fn position_of(&self, pidl: *mut windows::Win32::UI::Shell::Common::ITEMIDLIST) -> Option<(i32, i32)> {
-        unsafe { self.view.GetItemPosition(pidl) }.ok().map(|p| (p.x, p.y))
+    fn position_of(
+        &self,
+        pidl: *mut windows::Win32::UI::Shell::Common::ITEMIDLIST,
+    ) -> Option<(i32, i32)> {
+        unsafe { self.view.GetItemPosition(pidl) }
+            .ok()
+            .map(|p| (p.x, p.y))
     }
 
     fn flags(&self) -> (bool, bool) {
@@ -469,7 +491,11 @@ impl DesktopView {
             .iter()
             .filter_map(|&p| {
                 let (x, y) = self.position_of(p)?;
-                Some(DesktopIcon { name: self.name_of(p), x, y })
+                Some(DesktopIcon {
+                    name: self.name_of(p),
+                    x,
+                    y,
+                })
             })
             .collect()
     }
@@ -482,7 +508,11 @@ impl DesktopView {
 pub fn desktop_icon_layout() -> ShellResult<DesktopIconLayout> {
     let v = DesktopView::open()?;
     let (auto_arrange, snap_to_grid) = v.flags();
-    Ok(DesktopIconLayout { auto_arrange, snap_to_grid, icons: v.icons() })
+    Ok(DesktopIconLayout {
+        auto_arrange,
+        snap_to_grid,
+        icons: v.icons(),
+    })
 }
 
 /// 读取桌面全部图标（[`desktop_icon_layout`] 的简化版）
@@ -509,7 +539,9 @@ pub fn move_desktop_icon(name: &str, x: i32, y: i32) -> ShellResult<DesktopIcon>
         ));
     }
     let Some(&pidl) = v.pidls.iter().find(|&&p| v.name_of(p) == name) else {
-        return Err(ShellError::InvalidConfig(format!("桌面上没有名为 {name:?} 的图标")));
+        return Err(ShellError::InvalidConfig(format!(
+            "桌面上没有名为 {name:?} 的图标"
+        )));
     };
     let before = v.position_of(pidl);
     let pt = POINT { x, y };
@@ -527,5 +559,9 @@ pub fn move_desktop_icon(name: &str, x: i32, y: i32) -> ShellResult<DesktopIcon>
             "调用成功但图标位置没有变化（仍在 {after:?}）"
         )));
     }
-    Ok(DesktopIcon { name: name.to_string(), x: after.0, y: after.1 })
+    Ok(DesktopIcon {
+        name: name.to_string(),
+        x: after.0,
+        y: after.1,
+    })
 }

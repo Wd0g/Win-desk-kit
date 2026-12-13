@@ -1,4 +1,4 @@
-﻿//! 测试用托盘程序：用真实的 `Shell_NotifyIconW` 注册图标，并把收到的回调消息解码后打印到 stdout。
+//! 测试用托盘程序：用真实的 `Shell_NotifyIconW` 注册图标，并把收到的回调消息解码后打印到 stdout。
 //!
 //! 用法：`tray_app <v1|v4> <名称>`
 //! 行为时间线：注册 -> 1.5s 修改提示文字 -> 2.5s 弹气泡 -> 之后一直响应回调；
@@ -117,15 +117,39 @@ fn main() {
         TB_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
         let hinst = GetModuleHandleW(None).unwrap();
         let class = w!("WdkTrayApp");
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() });
-        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("wdk tray app"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(hinst.into()), None).unwrap();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!("wdk tray app"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .unwrap();
         // 很多程序的写法：先 NIM_MODIFY，失败（图标还不存在）再 NIM_ADD。宿主必须对未知图标的 MODIFY 返回 FALSE。
         let n = nid(hwnd, NIF_TIP);
         let ok = Shell_NotifyIconW(NIM_MODIFY, &n);
         println!("MODIFY_BEFORE_ADD ok={}", ok.as_bool());
         add_icon(hwnd);
         let v4 = V4;
-        println!("READY pid={} hwnd={:#x} v4={}", std::process::id(), hwnd.0 as usize, v4);
+        println!(
+            "READY pid={} hwnd={:#x} v4={}",
+            std::process::id(),
+            hwnd.0 as usize,
+            v4
+        );
 
         // stdin 命令线程：收到 "delete" 就让窗口过程发 NIM_DELETE
         let h = hwnd.0 as usize;
@@ -134,11 +158,19 @@ fn main() {
             for line in stdin.lock().lines().map_while(Result::ok) {
                 match line.trim() {
                     "delete" => {
-                        let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CMD_DELETE, WPARAM(0), LPARAM(0));
+                        let _ = PostMessageW(
+                            Some(HWND(h as *mut _)),
+                            WM_CMD_DELETE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
                     }
                     "modify" => {
                         let mut n = nid(HWND(h as *mut _), NIF_TIP);
-                        set_tip(&mut n, &format!("{} (modified)", (*std::ptr::addr_of!(NAME)).as_str()));
+                        set_tip(
+                            &mut n,
+                            &format!("{} (modified)", (*std::ptr::addr_of!(NAME)).as_str()),
+                        );
                         let ok = Shell_NotifyIconW(NIM_MODIFY, &n);
                         println!("MODIFIED ok={}", ok.as_bool());
                     }
@@ -167,5 +199,3 @@ fn main() {
         let _ = PCWSTR::null();
     }
 }
-
-

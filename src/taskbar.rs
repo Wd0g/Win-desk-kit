@@ -13,30 +13,29 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
-    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWMWA_CLOAKED,
-    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
-    DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWMWA_CLOAKED, DWM_THUMBNAIL_PROPERTIES,
+    DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassLongPtrW, GetForegroundWindow,
-    GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, MoveWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, GCLP_HICON, GCLP_HICONSM,
-    GWL_EXSTYLE, GW_OWNER, HICON, ICON_BIG, ICON_SMALL, ICON_SMALL2, SMTO_ABORTIFHUNG,
-    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE,
-    WM_GETICON, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GetClassLongPtrW, GetForegroundWindow, GetWindow,
+    GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, MoveWindow,
+    PostMessageW, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, GCLP_HICON, GCLP_HICONSM,
+    GWL_EXSTYLE, GW_OWNER, HICON, ICON_BIG, ICON_SMALL, ICON_SMALL2, SMTO_ABORTIFHUNG, SW_HIDE,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_GETICON, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::config::{AppBarEdge, ScreenRect};
 use crate::error::{ShellError, ShellResult};
 use crate::events::{MonitorInfo, RgbaIcon, WindowShowState, WindowSnapshot};
-use crate::monitor::{compute_appbar_rect, dip_to_px};
 use crate::guard::{clear_active_appbar, mark_taskbar_hidden, record_active_appbar};
+use crate::monitor::{compute_appbar_rect, dip_to_px};
 use crate::win32_utils::{
-    get_window_class, get_window_process_info, get_window_rect, get_window_title,
-    hwnd_to_usize, is_valid_window, rasterize_hicon_to_rgba, usize_to_hwnd,
+    get_window_class, get_window_process_info, get_window_rect, get_window_title, hwnd_to_usize,
+    is_valid_window, rasterize_hicon_to_rgba, usize_to_hwnd,
 };
 
 /// 隐藏或恢复 Windows 原生任务栏（兼容 Win10 / Win11 主副屏与 XAML 宿主层）。
@@ -130,7 +129,11 @@ pub(crate) fn native_autohide_enabled() -> Option<bool> {
     buf[4..8].copy_from_slice(&(desktop.0 as usize as u32).to_le_bytes());
     buf[40..44].copy_from_slice(&ABM_GETSTATE_ID.to_le_bytes());
     buf[56..60].copy_from_slice(&std::process::id().to_le_bytes());
-    let cds = COPYDATASTRUCT { dwData: 0, cbData: buf.len() as u32, lpData: buf.as_mut_ptr() as *mut c_void };
+    let cds = COPYDATASTRUCT {
+        dwData: 0,
+        cbData: buf.len() as u32,
+        lpData: buf.as_mut_ptr() as *mut c_void,
+    };
     let mut result = 0usize;
     let sent = unsafe {
         SendMessageTimeoutW(
@@ -693,8 +696,3 @@ impl Drop for DwmThumbnailPreview {
         }
     }
 }
-
-
-
-
-

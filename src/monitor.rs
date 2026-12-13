@@ -74,14 +74,24 @@ pub fn compute_appbar_rect(monitor: ScreenRect, edge: AppBarEdge, thickness_px: 
     };
     let t = thickness_px.clamp(0, max_t.max(0));
     match edge {
-        AppBarEdge::Top => ScreenRect::new(monitor.left, monitor.top, monitor.right, monitor.top + t),
-        AppBarEdge::Bottom => {
-            ScreenRect::new(monitor.left, monitor.bottom - t, monitor.right, monitor.bottom)
+        AppBarEdge::Top => {
+            ScreenRect::new(monitor.left, monitor.top, monitor.right, monitor.top + t)
         }
-        AppBarEdge::Left => ScreenRect::new(monitor.left, monitor.top, monitor.left + t, monitor.bottom),
-        AppBarEdge::Right => {
-            ScreenRect::new(monitor.right - t, monitor.top, monitor.right, monitor.bottom)
+        AppBarEdge::Bottom => ScreenRect::new(
+            monitor.left,
+            monitor.bottom - t,
+            monitor.right,
+            monitor.bottom,
+        ),
+        AppBarEdge::Left => {
+            ScreenRect::new(monitor.left, monitor.top, monitor.left + t, monitor.bottom)
         }
+        AppBarEdge::Right => ScreenRect::new(
+            monitor.right - t,
+            monitor.top,
+            monitor.right,
+            monitor.bottom,
+        ),
     }
 }
 
@@ -149,15 +159,22 @@ pub struct EdgeEdit {
     pub new: i32,
 }
 
-const ALL_EDGES: [AppBarEdge; 4] =
-    [AppBarEdge::Top, AppBarEdge::Bottom, AppBarEdge::Left, AppBarEdge::Right];
+const ALL_EDGES: [AppBarEdge; 4] = [
+    AppBarEdge::Top,
+    AppBarEdge::Bottom,
+    AppBarEdge::Left,
+    AppBarEdge::Right,
+];
 
 /// 比较两个工作区，列出占用像素不同的每一条边（纯函数）
 pub fn diff_edits(monitor: ScreenRect, before: ScreenRect, after: ScreenRect) -> Vec<EdgeEdit> {
     ALL_EDGES
         .iter()
         .filter_map(|&edge| {
-            let (old, new) = (reserved_on_edge(monitor, before, edge), reserved_on_edge(monitor, after, edge));
+            let (old, new) = (
+                reserved_on_edge(monitor, before, edge),
+                reserved_on_edge(monitor, after, edge),
+            );
             (old != new).then_some(EdgeEdit { edge, old, new })
         })
         .collect()
@@ -267,14 +284,22 @@ pub fn set_work_area(rect: ScreenRect) -> ShellResult<()> {
     use windows::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
-    let mut r = RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    let mut r = RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
     // 设置之前的工作区：用来判断哪些最大化窗口是"最大化在旧工作区上"的。找包含新工作区中心点的那块显示器
     let old_work = {
-        let prev = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let prev =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let (cx, cy) = ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
         let found = enumerate_monitors().ok().and_then(|ms| {
             ms.into_iter()
-                .find(|m| cx >= m.rect.left && cx < m.rect.right && cy >= m.rect.top && cy < m.rect.bottom)
+                .find(|m| {
+                    cx >= m.rect.left && cx < m.rect.right && cy >= m.rect.top && cy < m.rect.bottom
+                })
                 .map(|m| m.work_area)
         });
         unsafe {
@@ -307,7 +332,11 @@ const MAX_FRAME_OFFSET: i32 = 24;
 
 /// 若 `win` 是"最大化在 `old_work` 上"的窗口（四条边相对 `old_work` 的偏移都不超过 24 像素），
 /// 返回它在 `new_work` 上应有的矩形：沿用同样的边框偏移（纯函数）。否则返回 `None`，窗口不动。
-pub fn maximized_target(old_work: ScreenRect, new_work: ScreenRect, win: ScreenRect) -> Option<ScreenRect> {
+pub fn maximized_target(
+    old_work: ScreenRect,
+    new_work: ScreenRect,
+    win: ScreenRect,
+) -> Option<ScreenRect> {
     let off = (
         win.left - old_work.left,
         win.top - old_work.top,
@@ -370,7 +399,10 @@ fn relayout_maximized_windows(old_work: ScreenRect, new_work: ScreenRect) {
         }
         BOOL(1)
     }
-    let ctx = Ctx { old: old_work, new: new_work };
+    let ctx = Ctx {
+        old: old_work,
+        new: new_work,
+    };
     unsafe {
         let _ = EnumWindows(Some(proc), LPARAM(&ctx as *const Ctx as isize));
     }
@@ -493,8 +525,18 @@ mod tests {
     use super::*;
 
     // 合成的双屏布局：主屏 1920x1080 在 (0,0)，副屏 2560x1440 在其左侧，且 DPI 不同
-    const PRIMARY: ScreenRect = ScreenRect { left: 0, top: 0, right: 1920, bottom: 1080 };
-    const LEFT_2K: ScreenRect = ScreenRect { left: -2560, top: -200, right: 0, bottom: 1240 };
+    const PRIMARY: ScreenRect = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    const LEFT_2K: ScreenRect = ScreenRect {
+        left: -2560,
+        top: -200,
+        right: 0,
+        bottom: 1240,
+    };
 
     #[test]
     fn dip_scaling() {
@@ -561,12 +603,24 @@ mod tests {
         let work = sr(0, 0, 3840, 2088); // 底部 72
         assert_eq!(reserved_on_edge(mon, work, AppBarEdge::Bottom), 72);
         assert_eq!(reserved_on_edge(mon, work, AppBarEdge::Top), 0);
-        assert_eq!(work_area_with_reservation(mon, work, AppBarEdge::Top, 50), sr(0, 50, 3840, 2088));
-        assert_eq!(work_area_with_reservation(mon, work, AppBarEdge::Bottom, 0), sr(0, 0, 3840, 2160));
+        assert_eq!(
+            work_area_with_reservation(mon, work, AppBarEdge::Top, 50),
+            sr(0, 50, 3840, 2088)
+        );
+        assert_eq!(
+            work_area_with_reservation(mon, work, AppBarEdge::Bottom, 0),
+            sr(0, 0, 3840, 2160)
+        );
         // 负坐标显示器
         let mon2 = sr(-2560, 0, 0, 1440);
-        assert_eq!(work_area_with_reservation(mon2, mon2, AppBarEdge::Left, 40), sr(-2520, 0, 0, 1440));
-        assert_eq!(work_area_with_reservation(mon2, mon2, AppBarEdge::Right, 40), sr(-2560, 0, -40, 1440));
+        assert_eq!(
+            work_area_with_reservation(mon2, mon2, AppBarEdge::Left, 40),
+            sr(-2520, 0, 0, 1440)
+        );
+        assert_eq!(
+            work_area_with_reservation(mon2, mon2, AppBarEdge::Right, 40),
+            sr(-2560, 0, -40, 1440)
+        );
         // 不会塌陷
         assert!(work_area_with_reservation(mon, mon, AppBarEdge::Bottom, 99999).height() >= 1);
     }
@@ -574,10 +628,22 @@ mod tests {
     #[test]
     fn native_strip_detection() {
         let mon = sr(0, 0, 3840, 2160);
-        assert_eq!(native_strip_of(mon, sr(0, 2088, 3840, 2160)), Some((AppBarEdge::Bottom, 72)));
-        assert_eq!(native_strip_of(mon, sr(0, 0, 3840, 72)), Some((AppBarEdge::Top, 72)));
-        assert_eq!(native_strip_of(mon, sr(0, 0, 100, 2160)), Some((AppBarEdge::Left, 100)));
-        assert_eq!(native_strip_of(mon, sr(3740, 0, 3840, 2160)), Some((AppBarEdge::Right, 100)));
+        assert_eq!(
+            native_strip_of(mon, sr(0, 2088, 3840, 2160)),
+            Some((AppBarEdge::Bottom, 72))
+        );
+        assert_eq!(
+            native_strip_of(mon, sr(0, 0, 3840, 72)),
+            Some((AppBarEdge::Top, 72))
+        );
+        assert_eq!(
+            native_strip_of(mon, sr(0, 0, 100, 2160)),
+            Some((AppBarEdge::Left, 100))
+        );
+        assert_eq!(
+            native_strip_of(mon, sr(3740, 0, 3840, 2160)),
+            Some((AppBarEdge::Right, 100))
+        );
         // 自动隐藏时滑出屏幕 / 浮动任务栏 / 过厚：都不是"贴边的条"
         assert_eq!(native_strip_of(mon, sr(0, 2158, 3840, 2230)), None);
         assert_eq!(native_strip_of(mon, sr(400, 2060, 3440, 2140)), None);
@@ -590,9 +656,15 @@ mod tests {
         let new = sr(0, 0, 3840, 2088);
         // 实测的最大化窗口矩形：比工作区每边多 11 个像素的不可见边框
         let win = sr(-11, -11, 3851, 2171);
-        assert_eq!(maximized_target(old, new, win), Some(sr(-11, -11, 3851, 2099)));
+        assert_eq!(
+            maximized_target(old, new, win),
+            Some(sr(-11, -11, 3851, 2099))
+        );
         // 放大：从缩小的状态长回去（之前用 FRAMECHANGED 做不到的一半）
-        assert_eq!(maximized_target(new, old, sr(-11, -11, 3851, 2099)), Some(win));
+        assert_eq!(
+            maximized_target(new, old, sr(-11, -11, 3851, 2099)),
+            Some(win)
+        );
         // 不是最大化在旧工作区上的窗口（普通窗口、别的显示器上的窗口）：不动
         assert_eq!(maximized_target(old, new, sr(300, 200, 1500, 900)), None);
         assert_eq!(maximized_target(old, new, sr(3840, 0, 7680, 2160)), None);
@@ -612,27 +684,54 @@ mod tests {
         let mon = sr(1920, 0, 3840, 1200);
         // 实测的损坏状态：副任务栏（40px）可见，工作区却没有它的预留
         let broken = sr(1920, 0, 3840, 1200);
-        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 40), Some(sr(1920, 0, 3840, 1160)));
+        assert_eq!(
+            plan_native_repair(mon, broken, AppBarEdge::Bottom, 40),
+            Some(sr(1920, 0, 3840, 1160))
+        );
         // 已经有足够的预留：不动（含 ±2 的容差）
-        assert_eq!(plan_native_repair(mon, sr(1920, 0, 3840, 1160), AppBarEdge::Bottom, 40), None);
-        assert_eq!(plan_native_repair(mon, sr(1920, 0, 3840, 1159), AppBarEdge::Bottom, 40), None);
+        assert_eq!(
+            plan_native_repair(mon, sr(1920, 0, 3840, 1160), AppBarEdge::Bottom, 40),
+            None
+        );
+        assert_eq!(
+            plan_native_repair(mon, sr(1920, 0, 3840, 1159), AppBarEdge::Bottom, 40),
+            None
+        );
         // 别的程序占得更多：不动，也不缩小
-        assert_eq!(plan_native_repair(mon, sr(1920, 0, 3840, 1100), AppBarEdge::Bottom, 40), None);
+        assert_eq!(
+            plan_native_repair(mon, sr(1920, 0, 3840, 1100), AppBarEdge::Bottom, 40),
+            None
+        );
         // 其他边的预留保持不变（右侧别的程序占了 100）
         assert_eq!(
             plan_native_repair(mon, sr(1920, 0, 3740, 1200), AppBarEdge::Bottom, 40),
             Some(sr(1920, 0, 3740, 1160))
         );
         // 上边、左边同理
-        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Top, 40), Some(sr(1920, 40, 3840, 1200)));
-        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Left, 60), Some(sr(1980, 0, 3840, 1200)));
+        assert_eq!(
+            plan_native_repair(mon, broken, AppBarEdge::Top, 40),
+            Some(sr(1920, 40, 3840, 1200))
+        );
+        assert_eq!(
+            plan_native_repair(mon, broken, AppBarEdge::Left, 60),
+            Some(sr(1980, 0, 3840, 1200))
+        );
         // 不合理的厚度（0、负数、超过显示器的一半）：不动，不能因为一个怪值把工作区弄塌
         assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 0), None);
-        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, -5), None);
-        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 900), None);
+        assert_eq!(
+            plan_native_repair(mon, broken, AppBarEdge::Bottom, -5),
+            None
+        );
+        assert_eq!(
+            plan_native_repair(mon, broken, AppBarEdge::Bottom, 900),
+            None
+        );
         // 恰在一半以内才算合理：高 1200 的屏，底部 600 可以，601 不行；左右栏看的是宽度（1920 的一半是 960）
         assert!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 600).is_some());
-        assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Bottom, 601), None);
+        assert_eq!(
+            plan_native_repair(mon, broken, AppBarEdge::Bottom, 601),
+            None
+        );
         assert!(plan_native_repair(mon, broken, AppBarEdge::Left, 900).is_some());
         assert_eq!(plan_native_repair(mon, broken, AppBarEdge::Left, 961), None);
     }
@@ -643,7 +742,14 @@ mod tests {
         let before = sr(0, 0, 3840, 2160);
         let ours = sr(0, 0, 3840, 2088); // 我们预留了底部 72
         let edits = diff_edits(mon, before, ours);
-        assert_eq!(edits, vec![EdgeEdit { edge: AppBarEdge::Bottom, old: 0, new: 72 }]);
+        assert_eq!(
+            edits,
+            vec![EdgeEdit {
+                edge: AppBarEdge::Bottom,
+                old: 0,
+                new: 72
+            }]
+        );
         // 直接撤销：回到原样
         assert_eq!(undo_edits(mon, ours, &edits), before);
         // 别的程序之后占用了右侧 100：撤销时右侧保留，只撤销我们的底部
@@ -669,7 +775,13 @@ mod tests {
         let thick = 72;
         // 1) 原生任务栏在底部、自绘条也在底部：直接沿用原生预留，不改工作区
         let base = sr(0, 0, 3840, 2088);
-        let p = plan_replace_work_area(mon, base, AppBarEdge::Bottom, thick, Some((AppBarEdge::Bottom, 72)));
+        let p = plan_replace_work_area(
+            mon,
+            base,
+            AppBarEdge::Bottom,
+            thick,
+            Some((AppBarEdge::Bottom, 72)),
+        );
         assert_eq!(p.new_work_area, None);
         assert_eq!(p.strip, sr(0, 2088, 3840, 2160));
         // 2) 原生任务栏自动隐藏（没有预留）：我们自己预留
@@ -677,26 +789,54 @@ mod tests {
         assert_eq!(p.new_work_area, Some(sr(0, 0, 3840, 2088)));
         assert_eq!(p.strip, sr(0, 2088, 3840, 2160));
         // 3) 原生在底部，自绘条在顶部：预留顶部，并释放底部死区
-        let p = plan_replace_work_area(mon, base, AppBarEdge::Top, thick, Some((AppBarEdge::Bottom, 72)));
+        let p = plan_replace_work_area(
+            mon,
+            base,
+            AppBarEdge::Top,
+            thick,
+            Some((AppBarEdge::Bottom, 72)),
+        );
         assert_eq!(p.new_work_area, Some(sr(0, 72, 3840, 2160)));
         assert_eq!(p.strip, sr(0, 0, 3840, 72));
         // 4) 底部的预留厚度对不上原生任务栏（别的 AppBar 的）：不释放
         let other = sr(0, 0, 3840, 2060); // 100 厚，原生是 72
-        let p = plan_replace_work_area(mon, other, AppBarEdge::Top, thick, Some((AppBarEdge::Bottom, 72)));
+        let p = plan_replace_work_area(
+            mon,
+            other,
+            AppBarEdge::Top,
+            thick,
+            Some((AppBarEdge::Bottom, 72)),
+        );
         assert_eq!(p.new_work_area, Some(sr(0, 72, 3840, 2060)));
         // 5) 其他程序占用了右侧：保留它，只改我们这一边
         let with_other = sr(0, 0, 3740, 2160);
         let p = plan_replace_work_area(mon, with_other, AppBarEdge::Bottom, thick, None);
         assert_eq!(p.new_work_area, Some(sr(0, 0, 3740, 2088)));
         // 6) 幂等：把规划结果当作"现状"再规划，不再需要改动
-        let again = plan_replace_work_area(mon, p.new_work_area.unwrap(), AppBarEdge::Bottom, thick, None);
+        let again = plan_replace_work_area(
+            mon,
+            p.new_work_area.unwrap(),
+            AppBarEdge::Bottom,
+            thick,
+            None,
+        );
         assert_eq!(again.new_work_area, None);
     }
     #[test]
     fn quns_classification() {
         // 1 = NOT_PRESENT, 2 = BUSY, 3 = D3D_FULL_SCREEN, 4 = PRESENTATION_MODE,
         // 5 = ACCEPTS_NOTIFICATIONS, 6 = QUIET_TIME, 7 = APP
-        for (s, want) in [(0, false), (1, false), (2, true), (3, true), (4, true), (5, false), (6, false), (7, false), (99, false)] {
+        for (s, want) in [
+            (0, false),
+            (1, false),
+            (2, true),
+            (3, true),
+            (4, true),
+            (5, false),
+            (6, false),
+            (7, false),
+            (99, false),
+        ] {
             assert_eq!(quns_state_is_fullscreen(s), want, "state {s}");
         }
     }
@@ -728,4 +868,3 @@ mod tests {
         }
     }
 }
-

@@ -1,4 +1,4 @@
-﻿//! Replace 模式下宿主作为外壳处理**第三方 AppBar** 的真机测试。
+//! Replace 模式下宿主作为外壳处理**第三方 AppBar** 的真机测试。
 //!
 //! 宿主（Replace）在本进程里运行；"第三方 AppBar"是 `appbar_client.exe` 子进程，用真实的 `SHAppBarMessage`
 //! 注册、查询位置、提交位置、注销——与侧栏、Rainmeter 之类程序走的是同一条路径。
@@ -34,7 +34,12 @@ fn sr(l: i32, t: i32, r: i32, b: i32) -> ScreenRect {
 }
 
 fn work() -> ScreenRect {
-    enumerate_monitors().unwrap().into_iter().find(|m| m.is_primary).unwrap().work_area
+    enumerate_monitors()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.is_primary)
+        .unwrap()
+        .work_area
 }
 
 fn wait_work(want: ScreenRect, ms: u64) -> (ScreenRect, bool) {
@@ -49,7 +54,11 @@ fn wait_work(want: ScreenRect, ms: u64) -> (ScreenRect, bool) {
 }
 
 fn exe_dir() -> PathBuf {
-    std::env::current_exe().unwrap().parent().unwrap().to_path_buf()
+    std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
 }
 
 /// 一个正在运行的 `appbar_client` 子进程
@@ -76,7 +85,11 @@ impl Client {
                 }
             }
         });
-        Self { child, lines: rx, seen: Vec::new() }
+        Self {
+            child,
+            lines: rx,
+            seen: Vec::new(),
+        }
     }
 
     /// 等到出现包含 `pat` 的一行（最多 `ms` 毫秒），返回它；期间读到的行都保存在 `seen`
@@ -117,11 +130,18 @@ impl Client {
 fn rc_of(line: &str, key: &str) -> Option<ScreenRect> {
     let i = line.find(&format!("{key}=("))? + key.len() + 2;
     let j = line[i..].find(')')? + i;
-    let n: Vec<i32> = line[i..j].split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let n: Vec<i32> = line[i..j]
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
     (n.len() == 4).then(|| sr(n[0], n[1], n[2], n[3]))
 }
 
-fn events_matching<F: Fn(&TaskbarEvent) -> bool>(rx: &Receiver<ShellEvent>, ms: u64, f: F) -> Vec<TaskbarEvent> {
+fn events_matching<F: Fn(&TaskbarEvent) -> bool>(
+    rx: &Receiver<ShellEvent>,
+    ms: u64,
+    f: F,
+) -> Vec<TaskbarEvent> {
     let end = Instant::now() + Duration::from_millis(ms);
     let mut v = Vec::new();
     while Instant::now() < end {
@@ -145,13 +165,19 @@ fn replace_config(watchdog: bool) -> ShellConfig {
 }
 
 fn taskbar_state() -> usize {
-    let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() };
+    let mut d = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
     d.hWnd = unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.unwrap_or_default();
     unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) }
 }
 
 fn set_autohide(on: bool) {
-    let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() };
+    let mut d = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
     d.hWnd = unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.unwrap_or_default();
     d.lParam = LPARAM(if on { 1 } else { 2 });
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
@@ -160,12 +186,18 @@ fn set_autohide(on: bool) {
 
 fn state_files() -> usize {
     std::fs::read_dir(std::env::temp_dir().join("win-desk-kit"))
-        .map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("workarea-")).count())
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("workarea-"))
+                .count()
+        })
         .unwrap_or(0)
 }
 
 fn run_restore() {
-    let _ = Command::new(exe_dir().join("..").join("win-desk-watchdog.exe")).arg("--restore").status();
+    let _ = Command::new(exe_dir().join("..").join("win-desk-watchdog.exe"))
+        .arg("--restore")
+        .status();
 }
 
 unsafe extern "system" fn plain_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -191,7 +223,11 @@ fn main() {
     }
     common::refuse_if_fullscreen_app();
 
-    let mon = enumerate_monitors().unwrap().into_iter().find(|m| m.is_primary).unwrap();
+    let mon = enumerate_monitors()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.is_primary)
+        .unwrap();
     let (m, orig) = (mon.rect, mon.work_area);
     let orig_state = taskbar_state();
     println!("初始：显示器 {m:?}，工作区 {orig:?}，ABM_GETSTATE={orig_state}");
@@ -199,7 +235,8 @@ fn main() {
     // 150% DPI 的 Win11 上两者都是 72；100% DPI 的 Win10 上分别是 40 和 48，所以不能混用。
     let native_px = m.bottom - orig.bottom;
     let ours_px = win_desk_kit::monitor::dip_to_px(48, mon.dpi);
-    if orig_state != 0 || native_px <= 0 || orig != sr(m.left, m.top, m.right, m.bottom - native_px) {
+    if orig_state != 0 || native_px <= 0 || orig != sr(m.left, m.top, m.right, m.bottom - native_px)
+    {
         println!("前提不满足（需要：任务栏在底部、未自动隐藏）——不做会改系统状态的测试");
         return;
     }
@@ -213,48 +250,107 @@ fn main() {
     {
         let (host, rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut a = Client::spawn(&["--edge", "right", "--size", "100", "--secs", "3", "--label", "A", "--try-autohide"]);
-        check("NEW 成功（以前一律返回 FALSE）", a.wait_line("NEW ok=", 5000).is_some_and(|l| l.contains("ok=true")), format!("{:?}", a.seen.last()));
+        let mut a = Client::spawn(&[
+            "--edge",
+            "right",
+            "--size",
+            "100",
+            "--secs",
+            "3",
+            "--label",
+            "A",
+            "--try-autohide",
+        ]);
+        check(
+            "NEW 成功（以前一律返回 FALSE）",
+            a.wait_line("NEW ok=", 5000)
+                .is_some_and(|l| l.contains("ok=true")),
+            format!("{:?}", a.seen.last()),
+        );
         let gs = a.wait_line("GETSTATE", 3000).unwrap_or_default();
         check("GETSTATE 返回 0", gs.contains("ret=0"), gs.clone());
         let ah = a.wait_line("SETAUTOHIDEBAR", 3000).unwrap_or_default();
-        check("SETAUTOHIDEBAR 明确返回 FALSE（不支持自动隐藏的 AppBar）", ah.contains("ret=0"), ah.clone());
+        check(
+            "SETAUTOHIDEBAR 明确返回 FALSE（不支持自动隐藏的 AppBar）",
+            ah.contains("ret=0"),
+            ah.clone(),
+        );
         let tp = a.wait_line("GETTASKBARPOS", 3000).unwrap_or_default();
         check(
             "GETTASKBARPOS 给出我们的任务栏条（底部 72px）",
-            tp.contains("ret=1") && tp.contains("edge=3") && rc_of(&tp, "rc") == Some(sr(m.left, bar_top, m.right, m.bottom)),
+            tp.contains("ret=1")
+                && tp.contains("edge=3")
+                && rc_of(&tp, "rc") == Some(sr(m.left, bar_top, m.right, m.bottom)),
             tp.clone(),
         );
         let q = a.wait_line("QUERYPOS", 3000).unwrap_or_default();
         // 右侧 AppBar 夹在上下占用之间：不与我们底部的条重叠
         let want_rc = sr(m.right - 100, m.top, m.right, bar_top);
-        check("QUERYPOS 把矩形调整为不压住我们的条", rc_of(&q, "out") == Some(want_rc), q.clone());
+        check(
+            "QUERYPOS 把矩形调整为不压住我们的条",
+            rc_of(&q, "out") == Some(want_rc),
+            q.clone(),
+        );
         let sp = a.wait_line("SETPOS", 3000).unwrap_or_default();
-        check("SETPOS 返回的矩形与 QUERYPOS 一致", rc_of(&sp, "out") == Some(want_rc) && sp.contains("ret=1"), sp.clone());
+        check(
+            "SETPOS 返回的矩形与 QUERYPOS 一致",
+            rc_of(&sp, "out") == Some(want_rc) && sp.contains("ret=1"),
+            sp.clone(),
+        );
         let (w, ok) = wait_work(sr(m.left, m.top, m.right - 100, bar_top), 3000);
         check("工作区被预留了右侧 100px", ok, format!("{w:?}"));
-        let evs = events_matching(&rx, 300, |t| matches!(t, TaskbarEvent::ExternalAppBarChanged { rect: Some(_), .. }));
-        check("发出 ExternalAppBarChanged{rect: Some}", !evs.is_empty(), format!("{} 个", evs.len()));
+        let evs = events_matching(&rx, 300, |t| {
+            matches!(t, TaskbarEvent::ExternalAppBarChanged { rect: Some(_), .. })
+        });
+        check(
+            "发出 ExternalAppBarChanged{rect: Some}",
+            !evs.is_empty(),
+            format!("{} 个", evs.len()),
+        );
         let lines = a.finish();
-        check("客户端 REMOVE 返回成功", lines.iter().any(|l| l.contains("REMOVE ret=1")), "");
+        check(
+            "客户端 REMOVE 返回成功",
+            lines.iter().any(|l| l.contains("REMOVE ret=1")),
+            "",
+        );
         let (w, ok) = wait_work(orig, 3000);
         check("注销后工作区还原", ok, format!("{w:?}"));
-        let evs = events_matching(&rx, 500, |t| matches!(t, TaskbarEvent::ExternalAppBarChanged { rect: None, .. }));
-        check("发出 ExternalAppBarChanged{rect: None}", !evs.is_empty(), format!("{} 个", evs.len()));
+        let evs = events_matching(&rx, 500, |t| {
+            matches!(t, TaskbarEvent::ExternalAppBarChanged { rect: None, .. })
+        });
+        check(
+            "发出 ExternalAppBarChanged{rect: None}",
+            !evs.is_empty(),
+            format!("{} 个", evs.len()),
+        );
         host.shutdown();
     }
-    check("shutdown 后工作区不变，没有残留状态文件", work() == orig && state_files() == 0, format!("{:?}，状态文件 {}", work(), state_files()));
+    check(
+        "shutdown 后工作区不变，没有残留状态文件",
+        work() == orig && state_files() == 0,
+        format!("{:?}，状态文件 {}", work(), state_files()),
+    );
 
     // ═════════ S2/S3/S4 ═════════
     println!("\n== S2. 底部 AppBar：叠在我们的条之上 ==");
     {
         let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut b = Client::spawn(&["--edge", "bottom", "--size", "60", "--secs", "2", "--label", "B"]);
+        let mut b = Client::spawn(&[
+            "--edge", "bottom", "--size", "60", "--secs", "2", "--label", "B",
+        ]);
         let sp = b.wait_line("SETPOS", 5000).unwrap_or_default();
-        check("矩形在我们的条上方（bottom 贴着 2088）", rc_of(&sp, "out") == Some(sr(m.left, bar_top - 60, m.right, bar_top)), sp.clone());
+        check(
+            "矩形在我们的条上方（bottom 贴着 2088）",
+            rc_of(&sp, "out") == Some(sr(m.left, bar_top - 60, m.right, bar_top)),
+            sp.clone(),
+        );
         let (w, ok) = wait_work(sr(m.left, m.top, m.right, bar_top - 60), 3000);
-        check(&format!("工作区底部预留到 {}px（{native_px} + 60）", native_px + 60), ok, format!("{w:?}"));
+        check(
+            &format!("工作区底部预留到 {}px（{native_px} + 60）", native_px + 60),
+            ok,
+            format!("{w:?}"),
+        );
         let _ = b.finish();
         let (w, ok) = wait_work(orig, 3000);
         check("注销后还原", ok, format!("{w:?}"));
@@ -265,11 +361,19 @@ fn main() {
     {
         let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut a = Client::spawn(&["--edge", "right", "--size", "100", "--secs", "6", "--label", "A"]);
+        let mut a = Client::spawn(&[
+            "--edge", "right", "--size", "100", "--secs", "6", "--label", "A",
+        ]);
         let _ = a.wait_line("SETPOS", 5000);
-        let mut b = Client::spawn(&["--edge", "right", "--size", "80", "--secs", "2", "--label", "B"]);
+        let mut b = Client::spawn(&[
+            "--edge", "right", "--size", "80", "--secs", "2", "--label", "B",
+        ]);
         let sp = b.wait_line("SETPOS", 5000).unwrap_or_default();
-        check("第二个退让到第一个里面（right=3740）", rc_of(&sp, "out") == Some(sr(m.right - 180, m.top, m.right - 100, bar_top)), sp.clone());
+        check(
+            "第二个退让到第一个里面（right=3740）",
+            rc_of(&sp, "out") == Some(sr(m.right - 180, m.top, m.right - 100, bar_top)),
+            sp.clone(),
+        );
         let (w, ok) = wait_work(sr(m.left, m.top, m.right - 180, bar_top), 3000);
         check("工作区右侧预留 180px", ok, format!("{w:?}"));
         let got_cb = a.wait_line("CB ABN_POSCHANGED", 3000).is_some();
@@ -287,12 +391,24 @@ fn main() {
     {
         let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut t = Client::spawn(&["--edge", "top", "--size", "50", "--secs", "3", "--label", "T"]);
+        let mut t = Client::spawn(&[
+            "--edge", "top", "--size", "50", "--secs", "3", "--label", "T",
+        ]);
         let sp_t = t.wait_line("SETPOS", 5000).unwrap_or_default();
-        let mut l = Client::spawn(&["--edge", "left", "--size", "80", "--secs", "2", "--label", "L"]);
+        let mut l = Client::spawn(&[
+            "--edge", "left", "--size", "80", "--secs", "2", "--label", "L",
+        ]);
         let sp_l = l.wait_line("SETPOS", 5000).unwrap_or_default();
-        check("顶部：铺满宽度", rc_of(&sp_t, "out") == Some(sr(m.left, m.top, m.right, m.top + 50)), sp_t.clone());
-        check("左侧：从顶部 AppBar 下方开始、到我们的条上方结束", rc_of(&sp_l, "out") == Some(sr(m.left, m.top + 50, m.left + 80, bar_top)), sp_l.clone());
+        check(
+            "顶部：铺满宽度",
+            rc_of(&sp_t, "out") == Some(sr(m.left, m.top, m.right, m.top + 50)),
+            sp_t.clone(),
+        );
+        check(
+            "左侧：从顶部 AppBar 下方开始、到我们的条上方结束",
+            rc_of(&sp_l, "out") == Some(sr(m.left, m.top + 50, m.left + 80, bar_top)),
+            sp_l.clone(),
+        );
         let (w, ok) = wait_work(sr(m.left + 80, m.top + 50, m.right, bar_top), 3000);
         check("工作区四边合并正确", ok, format!("{w:?}"));
         let _ = l.finish();
@@ -307,15 +423,35 @@ fn main() {
     {
         let (host, rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut c = Client::spawn(&["--edge", "right", "--size", "100", "--secs", "1", "--no-remove", "--label", "C"]);
+        let mut c = Client::spawn(&[
+            "--edge",
+            "right",
+            "--size",
+            "100",
+            "--secs",
+            "1",
+            "--no-remove",
+            "--label",
+            "C",
+        ]);
         let _ = c.wait_line("SETPOS", 5000);
         let (w, ok) = wait_work(sr(m.left, m.top, m.right - 100, bar_top), 3000);
         check("先确认它占用了右侧 100px", ok, format!("{w:?}"));
         let _ = c.finish(); // 进程退出，窗口销毁，但没发 ABM_REMOVE
         let (w, ok) = wait_work(orig, 4000);
-        check("进程消失后 ≤4 秒内宿主自己清理并还原工作区", ok, format!("{w:?}"));
-        let evs = events_matching(&rx, 300, |t| matches!(t, TaskbarEvent::ExternalAppBarChanged { rect: None, .. }));
-        check("发出 ExternalAppBarChanged{rect: None}", !evs.is_empty(), format!("{} 个", evs.len()));
+        check(
+            "进程消失后 ≤4 秒内宿主自己清理并还原工作区",
+            ok,
+            format!("{w:?}"),
+        );
+        let evs = events_matching(&rx, 300, |t| {
+            matches!(t, TaskbarEvent::ExternalAppBarChanged { rect: None, .. })
+        });
+        check(
+            "发出 ExternalAppBarChanged{rect: None}",
+            !evs.is_empty(),
+            format!("{} 个", evs.len()),
+        );
         host.shutdown();
     }
 
@@ -324,22 +460,49 @@ fn main() {
     {
         let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut a = Client::spawn(&["--edge", "right", "--size", "100", "--secs", "7", "--label", "A"]);
+        let mut a = Client::spawn(&[
+            "--edge", "right", "--size", "100", "--secs", "7", "--label", "A",
+        ]);
         let _ = a.wait_line("SETPOS", 5000);
         unsafe {
             let hinst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();
             let class = windows::core::w!("WdkAppBarFs");
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain_proc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() });
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(plain_proc),
+                hInstance: hinst.into(),
+                lpszClassName: class,
+                ..Default::default()
+            });
             let win = CreateWindowExW(
-                WINDOW_EX_STYLE(0), class, windows::core::w!("fs"), WS_POPUP | WS_VISIBLE,
-                m.left, m.top, m.right - m.left, m.bottom - m.top, None, None, Some(hinst.into()), None,
+                WINDOW_EX_STYLE(0),
+                class,
+                windows::core::w!("fs"),
+                WS_POPUP | WS_VISIBLE,
+                m.left,
+                m.top,
+                m.right - m.left,
+                m.bottom - m.top,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
             )
             .unwrap();
             {
                 use windows::Win32::UI::Input::KeyboardAndMouse::*;
                 let mk = |up: bool| INPUT {
                     r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MENU, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VK_MENU,
+                            dwFlags: if up {
+                                KEYEVENTF_KEYUP
+                            } else {
+                                KEYBD_EVENT_FLAGS(0)
+                            },
+                            ..Default::default()
+                        },
+                    },
                 };
                 SendInput(&[mk(false), mk(true)], std::mem::size_of::<INPUT>() as i32);
             }
@@ -358,7 +521,11 @@ fn main() {
             let _ = DestroyWindow(win);
             if is_fg {
                 check("全屏窗口出现 -> 收到 ABN_FULLSCREENAPP(1)", on, "");
-                check("全屏窗口关闭 -> 收到 ABN_FULLSCREENAPP(0)", a.wait_line("ABN_FULLSCREENAPP lparam=0", 4000).is_some(), "");
+                check(
+                    "全屏窗口关闭 -> 收到 ABN_FULLSCREENAPP(0)",
+                    a.wait_line("ABN_FULLSCREENAPP lparam=0", 4000).is_some(),
+                    "",
+                );
             } else {
                 println!("[SKIP] 全屏窗口没能成为前台窗口（前台锁），跳过全屏回调检查");
             }
@@ -370,25 +537,51 @@ fn main() {
     // ═════════ S6. 自动隐藏 + 第三方 AppBar：两种预留机制叠加 ═════════
     println!("\n== S6. 原生任务栏自动隐藏（我们自己预留）+ 底部第三方 AppBar ==");
     set_autohide(true);
-    check("前提：自动隐藏后工作区为整屏", work() == m, format!("{:?}", work()));
+    check(
+        "前提：自动隐藏后工作区为整屏",
+        work() == m,
+        format!("{:?}", work()),
+    );
     {
         let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
         let (w, ok) = wait_work(sr(m.left, m.top, m.right, ours_top), 3000);
-        check(&format!("我们自己预留了底部 {ours_px}px"), ok, format!("{w:?}"));
-        let mut b = Client::spawn(&["--edge", "bottom", "--size", "60", "--secs", "3", "--label", "B"]);
+        check(
+            &format!("我们自己预留了底部 {ours_px}px"),
+            ok,
+            format!("{w:?}"),
+        );
+        let mut b = Client::spawn(&[
+            "--edge", "bottom", "--size", "60", "--secs", "3", "--label", "B",
+        ]);
         let sp = b.wait_line("SETPOS", 5000).unwrap_or_default();
-        check("第三方底部 AppBar 叠在我们的条上方", rc_of(&sp, "out") == Some(sr(m.left, ours_top - 60, m.right, ours_top)), sp.clone());
+        check(
+            "第三方底部 AppBar 叠在我们的条上方",
+            rc_of(&sp, "out") == Some(sr(m.left, ours_top - 60, m.right, ours_top)),
+            sp.clone(),
+        );
         let (w, ok) = wait_work(sr(m.left, m.top, m.right, ours_top - 60), 3000);
-        check(&format!("工作区底部 {}px，且稳定（不拉锯）", ours_px + 60), ok, format!("{w:?}"));
+        check(
+            &format!("工作区底部 {}px，且稳定（不拉锯）", ours_px + 60),
+            ok,
+            format!("{w:?}"),
+        );
         let _ = b.finish();
         let (w, ok) = wait_work(sr(m.left, m.top, m.right, ours_top), 4000);
-        check(&format!("第三方注销后回到只有我们的 {ours_px}px"), ok, format!("{w:?}"));
+        check(
+            &format!("第三方注销后回到只有我们的 {ours_px}px"),
+            ok,
+            format!("{w:?}"),
+        );
         host.shutdown();
     }
     let (w, ok) = wait_work(m, 3000);
     check("shutdown 后全部撤销，工作区回到整屏", ok, format!("{w:?}"));
     set_autohide(false);
-    check("自动隐藏已还原", work() == orig && taskbar_state() == orig_state, format!("{:?} state={}", work(), taskbar_state()));
+    check(
+        "自动隐藏已还原",
+        work() == orig && taskbar_state() == orig_state,
+        format!("{:?} state={}", work(), taskbar_state()),
+    );
 
     // ═════════ S8. 宿主崩溃时第三方 AppBar 造成的预留也要还原 ═════════
     println!("\n== S8. 宿主崩溃，第三方 AppBar 还在 ==");
@@ -400,9 +593,24 @@ fn main() {
         if wd {
             args.push("--watchdog");
         }
-        let mut host_child = Command::new(std::env::current_exe().unwrap()).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut host_child = Command::new(std::env::current_exe().unwrap())
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         std::thread::sleep(Duration::from_millis(2000));
-        let mut a = Client::spawn(&["--edge", "right", "--size", "100", "--secs", "10", "--no-remove", "--label", "A"]);
+        let mut a = Client::spawn(&[
+            "--edge",
+            "right",
+            "--size",
+            "100",
+            "--secs",
+            "10",
+            "--no-remove",
+            "--label",
+            "A",
+        ]);
         let _ = a.wait_line("SETPOS", 5000);
         let (w, ok) = wait_work(sr(m.left, m.top, m.right - 100, bar_top), 3000);
         let reserved = ok;
@@ -410,7 +618,14 @@ fn main() {
         std::thread::sleep(Duration::from_millis(3500)); // abort 会触发错误报告，进程要几秒才消失；再留出看门狗还原的时间
         let after = work();
         check(
-            &format!("{label}：崩溃前确实预留了右侧 100px，崩溃后工作区{}", if expect_restored { "已还原" } else { "仍被预留" }),
+            &format!(
+                "{label}：崩溃前确实预留了右侧 100px，崩溃后工作区{}",
+                if expect_restored {
+                    "已还原"
+                } else {
+                    "仍被预留"
+                }
+            ),
             reserved && (after == orig) == expect_restored,
             format!("崩溃前 {w:?}，崩溃后 {after:?}，状态文件 {}", state_files()),
         );
@@ -431,18 +646,43 @@ fn main() {
     {
         let (host, rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut n = Client::spawn(&["--native-class", "--edge", "right", "--size", "60", "--secs", "3", "--no-remove", "--label", "N"]);
+        let mut n = Client::spawn(&[
+            "--native-class",
+            "--edge",
+            "right",
+            "--size",
+            "60",
+            "--secs",
+            "3",
+            "--no-remove",
+            "--label",
+            "N",
+        ]);
         let sp = n.wait_line("SETPOS", 5000).unwrap_or_default();
-        check("应答成功", sp.contains("ret=1") && !sp.is_empty(), sp.clone());
+        check(
+            "应答成功",
+            sp.contains("ret=1") && !sp.is_empty(),
+            sp.clone(),
+        );
         check(
             "不调整它提议的矩形（不是第三方，不参与叠放与退让）",
             rc_of(&sp, "in").is_some() && rc_of(&sp, "in") == rc_of(&sp, "out"),
             sp.clone(),
         );
         std::thread::sleep(Duration::from_millis(1500));
-        check("运行期间工作区不受它影响（没有被当成第三方记账）", work() == orig, format!("{:?}", work()));
-        let evs = events_matching(&rx, 500, |t| matches!(t, TaskbarEvent::ExternalAppBarChanged { .. }));
-        check("不发 ExternalAppBarChanged", evs.is_empty(), format!("{} 个", evs.len()));
+        check(
+            "运行期间工作区不受它影响（没有被当成第三方记账）",
+            work() == orig,
+            format!("{:?}", work()),
+        );
+        let evs = events_matching(&rx, 500, |t| {
+            matches!(t, TaskbarEvent::ExternalAppBarChanged { .. })
+        });
+        check(
+            "不发 ExternalAppBarChanged",
+            evs.is_empty(),
+            format!("{} 个", evs.len()),
+        );
         host.shutdown();
         let expect = sr(m.left, m.top, m.right - fake_px, m.bottom - native_px);
         let (w, ok) = wait_work(expect, 3000);
@@ -462,9 +702,25 @@ fn main() {
     {
         let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut n = Client::spawn(&["--native-class", "--offscreen", "--edge", "right", "--size", "60", "--secs", "3", "--no-remove", "--label", "N3"]);
+        let mut n = Client::spawn(&[
+            "--native-class",
+            "--offscreen",
+            "--edge",
+            "right",
+            "--size",
+            "60",
+            "--secs",
+            "3",
+            "--no-remove",
+            "--label",
+            "N3",
+        ]);
         let sp = n.wait_line("SETPOS", 5000).unwrap_or_default();
-        check("应答成功", sp.contains("ret=1") && !sp.is_empty(), sp.clone());
+        check(
+            "应答成功",
+            sp.contains("ret=1") && !sp.is_empty(),
+            sp.clone(),
+        );
         std::thread::sleep(Duration::from_millis(1500));
         host.shutdown();
         std::thread::sleep(Duration::from_millis(1500));
@@ -481,21 +737,47 @@ fn main() {
     {
         let (host, _rx) = ShellHost::start(replace_config(true)).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let mut n = Client::spawn(&["--native-class", "--edge", "right", "--size", "60", "--secs", "2", "--label", "N2"]);
+        let mut n = Client::spawn(&[
+            "--native-class",
+            "--edge",
+            "right",
+            "--size",
+            "60",
+            "--secs",
+            "2",
+            "--label",
+            "N2",
+        ]);
         let _ = n.wait_line("SETPOS", 5000);
         let _ = n.wait_line("REMOVE", 5000);
         let _ = n.finish();
         host.shutdown();
         std::thread::sleep(Duration::from_millis(1500));
-        check("注销了的注册，退出时不补", work() == orig, format!("{:?}", work()));
+        check(
+            "注销了的注册，退出时不补",
+            work() == orig,
+            format!("{:?}", work()),
+        );
     }
     // ── 最终校验 ──
     run_restore();
     check(
         "用户的任务栏设置与工作区完全还原，没有残留状态文件",
         taskbar_state() == orig_state && work() == orig && state_files() == 0,
-        format!("GETSTATE {orig_state}->{}，工作区 {orig:?}->{:?}，状态文件 {}", taskbar_state(), work(), state_files()),
+        format!(
+            "GETSTATE {orig_state}->{}，工作区 {orig:?}->{:?}，状态文件 {}",
+            taskbar_state(),
+            work(),
+            state_files()
+        ),
     );
     let fails = unsafe { FAILS };
-    println!("\n{}", if fails == 0 { "ALL PASS".to_string() } else { format!("{fails} FAILED") });
+    println!(
+        "\n{}",
+        if fails == 0 {
+            "ALL PASS".to_string()
+        } else {
+            format!("{fails} FAILED")
+        }
+    );
 }

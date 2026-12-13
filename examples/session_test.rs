@@ -1,4 +1,4 @@
-﻿//! 会话锁屏/解锁自愈实测（需要人工解锁）。
+//! 会话锁屏/解锁自愈实测（需要人工解锁）。
 //!
 //! 流程：Replace 模式隐藏原生任务栏 -> 5 秒后 LockWorkStation 锁屏 ->
 //! 收到 Locked 事件时，模拟“原生任务栏被系统重新显示” -> 你解锁 ->
@@ -39,7 +39,9 @@ fn native_trays() -> Vec<HWND> {
 }
 
 fn native_visible() -> bool {
-    native_trays().iter().any(|h| unsafe { IsWindowVisible(*h).as_bool() })
+    native_trays()
+        .iter()
+        .any(|h| unsafe { IsWindowVisible(*h).as_bool() })
 }
 
 #[path = "common/mod.rs"]
@@ -54,8 +56,14 @@ fn main() -> ShellResult<()> {
         .build();
     let (host, rx) = ShellHost::start(config)?;
     std::thread::sleep(Duration::from_millis(2000));
-    println!("native Shell_TrayWnd windows found: {}", native_trays().len());
-    println!("native taskbar visible after Replace start = {} (expected false)", native_visible());
+    println!(
+        "native Shell_TrayWnd windows found: {}",
+        native_trays().len()
+    );
+    println!(
+        "native taskbar visible after Replace start = {} (expected false)",
+        native_visible()
+    );
 
     let no_lock = std::env::args().any(|a| a == "--no-lock");
     std::thread::spawn(move || {
@@ -72,7 +80,9 @@ fn main() -> ShellResult<()> {
     let mut saw_lock = false;
     let mut healed: Option<bool> = None;
     while Instant::now() < deadline {
-        let Ok(ev) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+        let Ok(ev) = rx.recv_timeout(Duration::from_millis(200)) else {
+            continue;
+        };
         if let ShellEvent::EnvGuard(EnvGuardEvent::SessionStateChanged(s)) = &ev {
             println!("[event] SessionStateChanged({s:?})");
             match s {
@@ -84,7 +94,10 @@ fn main() -> ShellResult<()> {
                             let _ = ShowWindow(h, SW_SHOW);
                         }
                     }
-                    println!("[test] simulated native taskbar re-shown; visible = {}", native_visible());
+                    println!(
+                        "[test] simulated native taskbar re-shown; visible = {}",
+                        native_visible()
+                    );
                 }
                 SessionState::Unlocked => {
                     std::thread::sleep(Duration::from_millis(1500));
@@ -100,7 +113,9 @@ fn main() -> ShellResult<()> {
     println!("\nsaw Locked event: {saw_lock}; self-heal result: {healed:?}");
     host.shutdown();
     std::thread::sleep(Duration::from_millis(500));
-    println!("after shutdown, native taskbar visible = {}", native_visible());
+    println!(
+        "after shutdown, native taskbar visible = {}",
+        native_visible()
+    );
     Ok(())
 }
-

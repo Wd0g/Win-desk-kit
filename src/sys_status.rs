@@ -1,4 +1,4 @@
-﻿//! 模块 4：现代系统状态传感器 (`sys_status`)
+//! 模块 4：现代系统状态传感器 (`sys_status`)
 //!
 //! 核心职责：补齐隐藏原生任务栏后丢失的音量、电源/电池、网络连接与输入法（IME）状态指示器。
 //! - 音量控制：CoreAudio (`IMMDeviceEnumerator` + `IAudioEndpointVolume`)
@@ -8,16 +8,14 @@
 
 use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{
-    eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
-};
+use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Input::Ime::{
-    ImmGetContext, ImmGetConversionStatus, ImmGetOpenStatus, ImmReleaseContext, IME_CMODE_FULLSHAPE,
-    IME_CMODE_NATIVE, IME_CONVERSION_MODE, IME_SENTENCE_MODE,
+    ImmGetContext, ImmGetConversionStatus, ImmGetOpenStatus, ImmReleaseContext,
+    IME_CMODE_FULLSHAPE, IME_CMODE_NATIVE, IME_CONVERSION_MODE, IME_SENTENCE_MODE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -38,7 +36,9 @@ impl ComScope {
     fn enter() -> Self {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // S_OK / S_FALSE 都需要配对一次 CoUninitialize；RPC_E_CHANGED_MODE 则不需要
-        Self { initialized: hr.is_ok() }
+        Self {
+            initialized: hr.is_ok(),
+        }
     }
 }
 
@@ -185,9 +185,8 @@ fn query_network_status_nlm() -> ShellResult<SysStatusEvent> {
         let conn = mgr
             .GetConnectivity()
             .map_err(|e| ShellError::from_win32("INetworkListManager::GetConnectivity", e))?;
-        let is_connected = (conn.0
-            & (NLM_CONNECTIVITY_IPV4_INTERNET.0 | NLM_CONNECTIVITY_IPV6_INTERNET.0))
-            != 0;
+        let is_connected =
+            (conn.0 & (NLM_CONNECTIVITY_IPV4_INTERNET.0 | NLM_CONNECTIVITY_IPV6_INTERNET.0)) != 0;
 
         let mut profile_name = None;
         if let Ok(enum_networks) = mgr.GetNetworks(NLM_ENUM_NETWORK_CONNECTED) {
@@ -221,7 +220,9 @@ pub fn query_ime_status() -> SysStatusEvent {
 /// （`IMC_GETOPENSTATUS` / `IMC_GETCONVERSIONMODE`），可以跨进程查询；拿不到时再退回 `ImmGetContext`。
 pub fn query_ime_status_for(hwnd_raw: usize) -> SysStatusEvent {
     use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
-    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_IME_CONTROL};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_IME_CONTROL,
+    };
     const IMC_GETCONVERSIONMODE: usize = 0x0001;
     const IMC_GETOPENSTATUS: usize = 0x0005;
 
@@ -304,20 +305,57 @@ pub fn status_changed(prev: Option<&SysStatusEvent>, now: &SysStatusEvent) -> bo
     use SysStatusEvent::*;
     match (prev, now) {
         (None, _) => true,
-        (Some(VolumeChanged { percent: a, is_muted: m1, .. }), VolumeChanged { percent: b, is_muted: m2, .. }) => {
-            a != b || m1 != m2
-        }
         (
-            Some(PowerChanged { ac_online: a1, is_charging: c1, battery_percent: p1, battery_saver: s1 }),
-            PowerChanged { ac_online: a2, is_charging: c2, battery_percent: p2, battery_saver: s2 },
+            Some(VolumeChanged {
+                percent: a,
+                is_muted: m1,
+                ..
+            }),
+            VolumeChanged {
+                percent: b,
+                is_muted: m2,
+                ..
+            },
+        ) => a != b || m1 != m2,
+        (
+            Some(PowerChanged {
+                ac_online: a1,
+                is_charging: c1,
+                battery_percent: p1,
+                battery_saver: s1,
+            }),
+            PowerChanged {
+                ac_online: a2,
+                is_charging: c2,
+                battery_percent: p2,
+                battery_saver: s2,
+            },
         ) => a1 != a2 || c1 != c2 || p1 != p2 || s1 != s2,
         (
-            Some(NetworkChanged { is_connected: c1, profile_name: n1, signal_bars: b1 }),
-            NetworkChanged { is_connected: c2, profile_name: n2, signal_bars: b2 },
+            Some(NetworkChanged {
+                is_connected: c1,
+                profile_name: n1,
+                signal_bars: b1,
+            }),
+            NetworkChanged {
+                is_connected: c2,
+                profile_name: n2,
+                signal_bars: b2,
+            },
         ) => c1 != c2 || n1 != n2 || b1 != b2,
         (
-            Some(ImeStatusChanged { is_open: o1, is_native_mode: n1, is_full_shape: f1, .. }),
-            ImeStatusChanged { is_open: o2, is_native_mode: n2, is_full_shape: f2, .. },
+            Some(ImeStatusChanged {
+                is_open: o1,
+                is_native_mode: n1,
+                is_full_shape: f1,
+                ..
+            }),
+            ImeStatusChanged {
+                is_open: o2,
+                is_native_mode: n2,
+                is_full_shape: f2,
+                ..
+            },
         ) => o1 != o2 || n1 != n2 || f1 != f2,
         // 变体不同（不应发生）或未来新增变体：保守地当作变化
         _ => true,
@@ -402,7 +440,11 @@ mod tests {
     use SysStatusEvent::*;
 
     fn vol(p: u8, m: bool, s: f32) -> SysStatusEvent {
-        VolumeChanged { level_scalar: s, percent: p, is_muted: m }
+        VolumeChanged {
+            level_scalar: s,
+            percent: p,
+            is_muted: m,
+        }
     }
 
     #[test]
@@ -410,27 +452,75 @@ mod tests {
         // 首次采样一律上报
         assert!(status_changed(None, &vol(50, false, 0.5)));
         // 同一百分比、scalar 有微小抖动：不算变化
-        assert!(!status_changed(Some(&vol(50, false, 0.500)), &vol(50, false, 0.504)));
-        assert!(status_changed(Some(&vol(50, false, 0.5)), &vol(51, false, 0.51)));
-        assert!(status_changed(Some(&vol(50, false, 0.5)), &vol(50, true, 0.5)));
+        assert!(!status_changed(
+            Some(&vol(50, false, 0.500)),
+            &vol(50, false, 0.504)
+        ));
+        assert!(status_changed(
+            Some(&vol(50, false, 0.5)),
+            &vol(51, false, 0.51)
+        ));
+        assert!(status_changed(
+            Some(&vol(50, false, 0.5)),
+            &vol(50, true, 0.5)
+        ));
 
         let ime = |hwnd, open, native| ImeStatusChanged {
-            foreground_hwnd: hwnd, is_open: open, is_native_mode: native, is_full_shape: false,
+            foreground_hwnd: hwnd,
+            is_open: open,
+            is_native_mode: native,
+            is_full_shape: false,
         };
         // 切换前台窗口但输入法状态相同：不算变化
-        assert!(!status_changed(Some(&ime(1, true, true)), &ime(2, true, true)));
-        assert!(status_changed(Some(&ime(1, true, true)), &ime(1, false, true)));
-        assert!(status_changed(Some(&ime(1, true, true)), &ime(1, true, false)));
+        assert!(!status_changed(
+            Some(&ime(1, true, true)),
+            &ime(2, true, true)
+        ));
+        assert!(status_changed(
+            Some(&ime(1, true, true)),
+            &ime(1, false, true)
+        ));
+        assert!(status_changed(
+            Some(&ime(1, true, true)),
+            &ime(1, true, false)
+        ));
 
-        let net = |c, n: Option<&str>| NetworkChanged { is_connected: c, profile_name: n.map(Into::into), signal_bars: None };
-        assert!(!status_changed(Some(&net(true, Some("Meta"))), &net(true, Some("Meta"))));
-        assert!(status_changed(Some(&net(true, Some("Meta"))), &net(false, None)));
-        assert!(status_changed(Some(&net(true, Some("A"))), &net(true, Some("B"))));
+        let net = |c, n: Option<&str>| NetworkChanged {
+            is_connected: c,
+            profile_name: n.map(Into::into),
+            signal_bars: None,
+        };
+        assert!(!status_changed(
+            Some(&net(true, Some("Meta"))),
+            &net(true, Some("Meta"))
+        ));
+        assert!(status_changed(
+            Some(&net(true, Some("Meta"))),
+            &net(false, None)
+        ));
+        assert!(status_changed(
+            Some(&net(true, Some("A"))),
+            &net(true, Some("B"))
+        ));
 
-        let pw = |ac, ch, p| PowerChanged { ac_online: ac, is_charging: ch, battery_percent: p, battery_saver: false };
-        assert!(!status_changed(Some(&pw(true, false, None)), &pw(true, false, None)));
-        assert!(status_changed(Some(&pw(true, false, Some(80))), &pw(true, false, Some(79))));
-        assert!(status_changed(Some(&pw(true, false, Some(80))), &pw(false, false, Some(80))));
+        let pw = |ac, ch, p| PowerChanged {
+            ac_online: ac,
+            is_charging: ch,
+            battery_percent: p,
+            battery_saver: false,
+        };
+        assert!(!status_changed(
+            Some(&pw(true, false, None)),
+            &pw(true, false, None)
+        ));
+        assert!(status_changed(
+            Some(&pw(true, false, Some(80))),
+            &pw(true, false, Some(79))
+        ));
+        assert!(status_changed(
+            Some(&pw(true, false, Some(80))),
+            &pw(false, false, Some(80))
+        ));
 
         // 变体不同：保守地当作变化
         assert!(status_changed(Some(&vol(1, false, 0.01)), &net(true, None)));
@@ -440,18 +530,30 @@ mod tests {
     fn watcher_emits_initial_snapshot_then_stops_on_drop() {
         let (tx, rx) = std::sync::mpsc::channel();
         let w = SysStatusWatcher::start(tx, std::time::Duration::from_millis(100)).unwrap();
-        let first = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("初始状态应当立即上报");
+        let first = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("初始状态应当立即上报");
         assert!(matches!(first, crate::events::ShellEvent::SysStatus(_)));
         // 稍等一轮，收集所有初始事件：四种状态各至多一条（可能因机器无音频设备等少于 4 条）
         std::thread::sleep(std::time::Duration::from_millis(600));
         let mut kinds = std::collections::HashSet::new();
-        kinds.insert(std::mem::discriminant(match &first { crate::events::ShellEvent::SysStatus(s) => s, _ => unreachable!() }));
+        kinds.insert(std::mem::discriminant(match &first {
+            crate::events::ShellEvent::SysStatus(s) => s,
+            _ => unreachable!(),
+        }));
         while let Ok(crate::events::ShellEvent::SysStatus(s)) = rx.try_recv() {
             kinds.insert(std::mem::discriminant(&s));
         }
-        assert!(kinds.len() >= 2, "至少应收到 2 种状态的初始快照，实际 {}", kinds.len());
+        assert!(
+            kinds.len() >= 2,
+            "至少应收到 2 种状态的初始快照，实际 {}",
+            kinds.len()
+        );
         let t0 = std::time::Instant::now();
         drop(w);
-        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "Drop 应当立刻停止线程");
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(2),
+            "Drop 应当立刻停止线程"
+        );
     }
 }

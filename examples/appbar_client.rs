@@ -1,4 +1,4 @@
-﻿//! 一个"第三方 AppBar 程序"：用真实的 `SHAppBarMessage` 注册、查询位置、提交位置，并打印收到的回调。
+//! 一个"第三方 AppBar 程序"：用真实的 `SHAppBarMessage` 注册、查询位置、提交位置，并打印收到的回调。
 //!
 //! 用来验证 Replace 模式下宿主是否像 explorer 一样响应 AppBar 协议（见 `examples/appbar_host_test.rs`），
 //! 也可以单独对着真实的 explorer 运行，对照"真实系统的行为应该是什么"。
@@ -18,7 +18,9 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -51,7 +53,12 @@ fn main() {
         );
     }
     let args: Vec<String> = std::env::args().collect();
-    let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let arg = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
     let edge_name = arg("--edge").unwrap_or_else(|| "right".into());
     let size: i32 = arg("--size").and_then(|s| s.parse().ok()).unwrap_or(100);
     let secs: u64 = arg("--secs").and_then(|s| s.parse().ok()).unwrap_or(3);
@@ -68,15 +75,30 @@ fn main() {
 
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
-        let class = if native_class { w!("Shell_SecondaryTrayWnd") } else { w!("WdkAppBarClient") };
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() });
+        let class = if native_class {
+            w!("Shell_SecondaryTrayWnd")
+        } else {
+            w!("WdkAppBarClient")
+        };
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: class,
+            ..Default::default()
+        });
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             class,
             w!("appbar client"),
             WS_POPUP | WS_VISIBLE,
-            0, 0, 10, 10,
-            None, None, Some(hinst.into()), None,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
         )
         .unwrap();
 
@@ -93,7 +115,12 @@ fn main() {
                     unsafe { (*(lp.0 as *mut Vec<RECT>)).push(*r) };
                     windows::core::BOOL(1)
                 }
-                let _ = windows::Win32::Graphics::Gdi::EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut rects as *mut _ as isize));
+                let _ = windows::Win32::Graphics::Gdi::EnumDisplayMonitors(
+                    None,
+                    None,
+                    Some(cb),
+                    LPARAM(&mut rects as *mut _ as isize),
+                );
                 rects.sort_by_key(|r| r.left);
                 match rects.get(n) {
                     Some(r) => *r,
@@ -104,8 +131,14 @@ fn main() {
                 }
             }
             None => {
-                let mon = MonitorFromPoint(windows::Win32::Foundation::POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let mon = MonitorFromPoint(
+                    windows::Win32::Foundation::POINT { x: 0, y: 0 },
+                    MONITOR_DEFAULTTOPRIMARY,
+                );
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
                 let _ = GetMonitorInfoW(mon, &mut mi);
                 mi.rcMonitor
             }
@@ -126,25 +159,63 @@ fn main() {
         println!("{label} GETSTATE ret={st}");
         // 注意：对真实 explorer 这条会真的把任务栏设为自动隐藏，所以默认不发，需要显式 --try-autohide
         if args.iter().any(|a| a == "--try-autohide") {
-            let mut ah = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, uEdge: ABE_BOTTOM, lParam: LPARAM(1), ..Default::default() };
+            let mut ah = APPBARDATA {
+                cbSize: size_of::<APPBARDATA>() as u32,
+                hWnd: hwnd,
+                uEdge: ABE_BOTTOM,
+                lParam: LPARAM(1),
+                ..Default::default()
+            };
             let r = SHAppBarMessage(ABM_SETAUTOHIDEBAR, &mut ah);
             println!("{label} SETAUTOHIDEBAR ret={r}");
         }
-        let mut tb = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, ..Default::default() };
+        let mut tb = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: hwnd,
+            ..Default::default()
+        };
         let r = SHAppBarMessage(ABM_GETTASKBARPOS, &mut tb);
-        println!("{label} GETTASKBARPOS ret={r} edge={} rc={}", tb.uEdge, rc_str(&tb.rc));
+        println!(
+            "{label} GETTASKBARPOS ret={r} edge={} rc={}",
+            tb.uEdge,
+            rc_str(&tb.rc)
+        );
 
         // 想要的位置：贴着显示器 `edge` 一侧，厚度 size
         abd.uEdge = edge;
         abd.rc = match edge {
-            ABE_TOP => RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + size },
-            ABE_BOTTOM => RECT { left: m.left, top: m.bottom - size, right: m.right, bottom: m.bottom },
-            ABE_LEFT => RECT { left: m.left, top: m.top, right: m.left + size, bottom: m.bottom },
-            _ => RECT { left: m.right - size, top: m.top, right: m.right, bottom: m.bottom },
+            ABE_TOP => RECT {
+                left: m.left,
+                top: m.top,
+                right: m.right,
+                bottom: m.top + size,
+            },
+            ABE_BOTTOM => RECT {
+                left: m.left,
+                top: m.bottom - size,
+                right: m.right,
+                bottom: m.bottom,
+            },
+            ABE_LEFT => RECT {
+                left: m.left,
+                top: m.top,
+                right: m.left + size,
+                bottom: m.bottom,
+            },
+            _ => RECT {
+                left: m.right - size,
+                top: m.top,
+                right: m.right,
+                bottom: m.bottom,
+            },
         };
         let want = abd.rc;
         let r = SHAppBarMessage(ABM_QUERYPOS, &mut abd);
-        println!("{label} QUERYPOS in={} out={} ret={r}", rc_str(&want), rc_str(&abd.rc));
+        println!(
+            "{label} QUERYPOS in={} out={} ret={r}",
+            rc_str(&want),
+            rc_str(&abd.rc)
+        );
 
         // 标准做法：根据 QUERYPOS 调整后的矩形，保持厚度不变
         match edge {
@@ -155,9 +226,20 @@ fn main() {
         }
         let before_set = abd.rc;
         let r = SHAppBarMessage(ABM_SETPOS, &mut abd);
-        println!("{label} SETPOS in={} out={} ret={r}", rc_str(&before_set), rc_str(&abd.rc));
+        println!(
+            "{label} SETPOS in={} out={} ret={r}",
+            rc_str(&before_set),
+            rc_str(&abd.rc)
+        );
         let dx = if native_class && offscreen { 20000 } else { 0 };
-        let _ = MoveWindow(hwnd, abd.rc.left + dx, abd.rc.top, abd.rc.right - abd.rc.left, abd.rc.bottom - abd.rc.top, true);
+        let _ = MoveWindow(
+            hwnd,
+            abd.rc.left + dx,
+            abd.rc.top,
+            abd.rc.right - abd.rc.left,
+            abd.rc.bottom - abd.rc.top,
+            true,
+        );
         println!("{label} FINAL rc={}", rc_str(&abd.rc));
 
         // 等待并打印回调

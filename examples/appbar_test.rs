@@ -1,4 +1,4 @@
-﻿//! 单显示器实测：AppBar 工作区预留、全屏退避通知、显示器变化重同步（用消息模拟）。
+//! 单显示器实测：AppBar 工作区预留、全屏退避通知、显示器变化重同步（用消息模拟）。
 //! 会短暂把你的屏幕底部预留 48 DIP（窗口最大化区域会缩小），结束后恢复。
 
 use std::time::{Duration, Instant};
@@ -39,7 +39,11 @@ fn show(label: &str, evs: &[ShellEvent]) {
     println!("{label}: {} event(s)", evs.len());
     for e in evs {
         match e {
-            ShellEvent::Taskbar(TaskbarEvent::WorkAreaChanged { monitor_id, edge, allocated_rect }) => {
+            ShellEvent::Taskbar(TaskbarEvent::WorkAreaChanged {
+                monitor_id,
+                edge,
+                allocated_rect,
+            }) => {
                 println!("   WorkAreaChanged monitor={monitor_id:#x} edge={edge:?} rect={allocated_rect:?}")
             }
             ShellEvent::Taskbar(TaskbarEvent::MonitorsChanged(m)) => {

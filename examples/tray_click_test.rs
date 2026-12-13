@@ -1,4 +1,4 @@
-﻿//! 托盘点击转发实测（Replace 模式，会短暂隐藏原生任务栏并移动鼠标，结束后恢复）。
+//! 托盘点击转发实测（Replace 模式，会短暂隐藏原生任务栏并移动鼠标，结束后恢复）。
 //!
 //! 流程：启动宿主并拦截菜单 -> 等待托盘图标重新注册 -> 依次对若干目标图标转发“右键” ->
 //! 观察 3 秒内是否出现菜单事件 -> 若仍有残留的 `#32768` 菜单则发送 Esc 关闭 -> 恢复鼠标位置并退出。
@@ -129,7 +129,10 @@ fn main() -> ShellResult<()> {
             .into_iter()
             .filter(|w| !before.contains(&w.0))
             .collect();
-        println!("   new visible top-level windows after click: {:?}", new_wins);
+        println!(
+            "   new visible top-level windows after click: {:?}",
+            new_wins
+        );
         let mut saw_menu = false;
         for e in &evs {
             if let ShellEvent::Menu(m) = e {
@@ -157,12 +160,17 @@ fn main() -> ShellResult<()> {
             }
         }
         if !saw_menu {
-            println!("   no #32768 menu event within 3s (may be a non-Win32 flyout or ignored click)");
+            println!(
+                "   no #32768 menu event within 3s (may be a non-Win32 flyout or ignored click)"
+            );
         }
         // 只有点击之后“新出现”的可见窗口才算我们造成的（系统里可能常驻着无关的 #32768 窗口）
         let new_menus = new_wins.iter().filter(|w| w.1 == "#32768").count();
         if new_menus > 0 || !new_wins.is_empty() {
-            println!("   click opened {} new window(s) -> sending Esc to dismiss", new_wins.len());
+            println!(
+                "   click opened {} new window(s) -> sending Esc to dismiss",
+                new_wins.len()
+            );
             press_escape();
             std::thread::sleep(Duration::from_millis(400));
             let after: Vec<_> = visible_windows()

@@ -1,4 +1,4 @@
-﻿//! V0.4 桌面层实测：WorkerW 分离、桌面图标显隐、把一个测试窗口挂到 WorkerW 层。
+//! V0.4 桌面层实测：WorkerW 分离、桌面图标显隐、把一个测试窗口挂到 WorkerW 层。
 //! 会短暂（约 2 秒）隐藏桌面图标并在桌面背景层显示一个纯色矩形，结束后全部恢复。
 
 use std::time::Duration;
@@ -19,7 +19,11 @@ fn dump_tree(parent: HWND, depth: usize) {
     }
     let mut kids: Vec<HWND> = Vec::new();
     unsafe {
-        let _ = EnumChildWindows(Some(parent), Some(proc), LPARAM(&mut kids as *mut _ as isize));
+        let _ = EnumChildWindows(
+            Some(parent),
+            Some(proc),
+            LPARAM(&mut kids as *mut _ as isize),
+        );
     }
     // EnumChildWindows 递归返回全部后代；这里只打印直接子窗口
     for k in kids {
@@ -43,7 +47,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            FillRect(hdc, &rc, CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00_C0_70_20)));
+            FillRect(
+                hdc,
+                &rc,
+                CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00_C0_70_20)),
+            );
             let _ = EndPaint(hwnd, &ps);
         }
         return LRESULT(0);
@@ -85,25 +93,33 @@ fn main() {
             dump_tree(progman, 1);
             println!(
                 "worker_w parent = {:#x}",
-                hwnd_to_usize(unsafe { GetParent(usize_to_hwnd(h.worker_w_hwnd)).unwrap_or_default() })
+                hwnd_to_usize(unsafe {
+                    GetParent(usize_to_hwnd(h.worker_w_hwnd)).unwrap_or_default()
+                })
             );
         }
         Err(e) => println!("FAILED: {e}"),
     }
 
     println!("\n== hide desktop icons for 1.5s ==");
-    let dv = ensure_worker_w_canvas().map(|h| usize_to_hwnd(h.def_view_hwnd)).unwrap();
+    let dv = ensure_worker_w_canvas()
+        .map(|h| usize_to_hwnd(h.def_view_hwnd))
+        .unwrap();
     match set_native_desktop_icons_visible(false) {
         Ok(ev) => println!("{ev:?}"),
         Err(e) => println!("hide FAILED: {e}"),
     }
-    println!("DefView visible while hidden = {}", unsafe { IsWindowVisible(dv).as_bool() });
+    println!("DefView visible while hidden = {}", unsafe {
+        IsWindowVisible(dv).as_bool()
+    });
     std::thread::sleep(Duration::from_millis(1500));
     match set_native_desktop_icons_visible(true) {
         Ok(ev) => println!("{ev:?} (restored)"),
         Err(e) => println!("show FAILED: {e}"),
     }
-    println!("DefView visible after restore = {}", unsafe { IsWindowVisible(dv).as_bool() });
+    println!("DefView visible after restore = {}", unsafe {
+        IsWindowVisible(dv).as_bool()
+    });
 
     println!("\n== attach test window to WorkerW for 2.5s ==");
     unsafe {
@@ -133,7 +149,8 @@ fn main() {
         match attach_to_desktop_layer(hwnd_to_usize(win)) {
             Ok(mode) => println!("attach mode: {mode:?}"),
             Err(e) => println!("attach FAILED: {e}"),
-        }        let _ = ShowWindow(win, SW_SHOW);
+        }
+        let _ = ShowWindow(win, SW_SHOW);
         let _ = InvalidateRect(Some(win), None, true);
         let _ = GetDC(Some(win)).0.is_null();
         let mut msg = MSG::default();
@@ -157,6 +174,3 @@ fn main() {
     ShellGuard::emergency_restore_all();
     println!("\ndone, desktop restored");
 }
-
-
-

@@ -101,7 +101,10 @@ impl EventStream {
                 }
             })
             .expect("启动事件流桥接线程失败");
-        Self { shared, join: Some(join) }
+        Self {
+            shared,
+            join: Some(join),
+        }
     }
 
     /// 等待下一个事件；宿主停止且队列取空后返回 `None`。
@@ -212,7 +215,10 @@ mod tests {
         Arc::new(ThreadWaker(std::thread::current(), Default::default()))
     }
     fn ev(n: u32) -> ShellEvent {
-        ShellEvent::Warning { code: crate::events::WarningCode::NotElevated, message: n.to_string() }
+        ShellEvent::Warning {
+            code: crate::events::WarningCode::NotElevated,
+            message: n.to_string(),
+        }
     }
     fn num(e: &ShellEvent) -> u32 {
         match e {
@@ -230,7 +236,9 @@ mod tests {
         }
         drop(tx);
         let w = waker();
-        let got: Vec<u32> = (0..5).map(|_| num(&block_on(s.next(), &w).expect("event"))).collect();
+        let got: Vec<u32> = (0..5)
+            .map(|_| num(&block_on(s.next(), &w).expect("event")))
+            .collect();
         assert_eq!(got, vec![0, 1, 2, 3, 4]);
         // 发送端关闭且队列取空：结束
         assert!(block_on(s.next(), &w).is_none());
@@ -251,8 +259,14 @@ mod tests {
         let t0 = std::time::Instant::now();
         let e = block_on(s.next(), &w).expect("event");
         assert_eq!(num(&e), 42);
-        assert!(t0.elapsed() >= Duration::from_millis(200), "应当是真的等到了事件，而不是立刻返回");
-        assert!(w.1.load(std::sync::atomic::Ordering::SeqCst) >= 1, "必须是被 Waker 唤醒的，而不是靠超时轮询");
+        assert!(
+            t0.elapsed() >= Duration::from_millis(200),
+            "应当是真的等到了事件，而不是立刻返回"
+        );
+        assert!(
+            w.1.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "必须是被 Waker 唤醒的，而不是靠超时轮询"
+        );
         let _tx = t.join().unwrap();
     }
 
@@ -301,7 +315,10 @@ mod tests {
         while weak.upgrade().is_some() && t0.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(weak.upgrade().is_none(), "桥接线程应在流丢弃后的一个轮询周期内退出");
+        assert!(
+            weak.upgrade().is_none(),
+            "桥接线程应在流丢弃后的一个轮询周期内退出"
+        );
         drop(tx);
     }
 
@@ -309,8 +326,12 @@ mod tests {
     fn variants_other_than_warning_pass_through_unchanged() {
         let (tx, rx) = mpsc::channel();
         let mut s = EventStream::new(rx);
-        tx.send(ShellEvent::EnvGuard(EnvGuardEvent::SystemResumed)).unwrap();
+        tx.send(ShellEvent::EnvGuard(EnvGuardEvent::SystemResumed))
+            .unwrap();
         let e = block_on(s.next(), &waker()).unwrap();
-        assert!(matches!(e, ShellEvent::EnvGuard(EnvGuardEvent::SystemResumed)));
+        assert!(matches!(
+            e,
+            ShellEvent::EnvGuard(EnvGuardEvent::SystemResumed)
+        ));
     }
 }
